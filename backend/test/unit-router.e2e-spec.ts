@@ -1,14 +1,22 @@
 import { ConfigService } from '@nestjs/config'
 import { createServer, type Server } from 'node:https'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
+import { spawn, type ChildProcess } from 'node:child_process'
+import { once } from 'node:events'
+import type { AddressInfo } from 'node:net'
+import { buffer } from 'node:stream/consumers'
+import { setTimeout as delay } from 'node:timers/promises'
 import type { RequestListener } from 'node:http'
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
-import { randomUUID, verify } from 'node:crypto'
+import { createHash, createPublicKey, randomUUID, verify } from 'node:crypto'
 import request from 'supertest'
 import { createOperationalDocumentsFixture, responseBody } from './operational-documents.fixture'
 import { RouterMsiService } from '../src/modules/router/router-msi.service'
+import { R2MultipartStorage } from '../src/modules/file-validation/r2-multipart-storage.service'
+import { ImageIngestionWorker } from '../src/modules/dicom/image-ingestion-worker.service'
+import { syntheticDicom } from './synthetic-documents'
 
 describe('Company units and scoped Windows Router provisioning', () => {
   let f: Awaited<ReturnType<typeof createOperationalDocumentsFixture>>, root: string, secure: Server, certificate: Buffer
@@ -26,9 +34,28 @@ describe('Company units and scoped Windows Router provisioning', () => {
     root = await mkdtemp(join(tmpdir(), 'sourad-router-test-')); await mkdir(join(root, 'base'))
     await writeFile(join(root, 'base', 'ClimbeSoftRadRouterSetup.exe'), Buffer.concat([Buffer.from('MZ'), Buffer.alloc(2048)]))
     await writeFile(join(root, 'base', 'router.payload.zip'), Buffer.from('synthetic runtime'))
-    config.set('ROUTER_INSTALLER_ROOT', root); config.set('ROUTER_PUBLIC_API_URL', 'https://localhost:3443/api/v1')
+    const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
+    const publicKey = createPublicKey(readFileSync(config.getOrThrow<string>('JWT_PUBLIC_KEY_PATH')))
+    await writeFile(join(root, 'base', 'router.release.json'), JSON.stringify({
+      routerVersion: '0.6.0',
+      templateSha256: digest(await readFile(join(root, 'base', 'ClimbeSoftRadRouterSetup.exe'))),
+      payloadSha256: digest(await readFile(join(root, 'base', 'router.payload.zip'))),
+      signingKeySha256: digest(publicKey.export({ type: 'spki', format: 'der' })),
+    }))
+    config.set('ROUTER_INSTALLER_ROOT', root); config.set('ROUTER_PUBLIC_API_URL', 'https://localhost:3443/api/v1'); config.set('ROUTER_INSTALLER_FORMAT', 'msi')
     certificate = await readFile(resolve('secrets/router-local.crt'))
-    secure = createServer({ cert: certificate, key: await readFile(resolve('secrets/router-local.key')) }, f.app.getHttpAdapter().getInstance() as RequestListener)
+    const application = f.app.getHttpAdapter().getInstance() as RequestListener
+    secure = createServer({ cert: certificate, key: await readFile(resolve('secrets/router-local.key')) }, (req, res) => {
+      // Local HTTPS stand-in for the presigned object-storage URL used by the real agent.
+      const part = req.method === 'PUT' && /^\/fixture-parts\/([0-9a-f]{24})\/([1-9]\d*)$/.exec(req.url ?? '')
+      if (!part) { void application(req, res); return }
+      const upload = f.pending.get(part[1]!)
+      if (!upload) { res.writeHead(404).end(); return }
+      void buffer(req).then(bytes => {
+        upload.parts.set(Number(part[2]), bytes)
+        res.writeHead(200).end()
+      }).catch(() => res.destroy())
+    })
     await new Promise<void>(resolve => secure.listen(0, '127.0.0.1', resolve))
   }, 45000)
   afterAll(async () => {
@@ -38,14 +65,36 @@ describe('Company units and scoped Windows Router provisioning', () => {
     if (root) { if (!resolve(root).startsWith(resolve(tmpdir()) + sep)) throw new Error('Unsafe cleanup path'); await rm(root, { recursive: true, force: true }) }
   })
   const decode = (bytes: Buffer) => {
+    if (bytes.readUInt32LE(0) === 0x04034b50) {
+      const entries = zipEntries(bytes)
+      const envelope = JSON.parse(entries['router.profile.json']!.toString()) as { payload: string; signature: string }
+      expect(verify('RSA-SHA256', Buffer.from(envelope.payload, 'base64'), readFileSync(config.getOrThrow<string>('JWT_PUBLIC_KEY_PATH')), Buffer.from(envelope.signature, 'base64'))).toBe(true)
+      return JSON.parse(Buffer.from(envelope.payload, 'base64').toString()) as { unitId: string; ticketId: string; activationCode: string; internalIdentifier: string; apiUrl: string }
+    }
     const length = bytes.readUInt32LE(bytes.length - 4)
     expect(bytes.subarray(-12, -4).toString()).toBe('CSRTR001')
     const envelope = JSON.parse(bytes.subarray(bytes.length - 12 - length, -12).toString()) as { payload: string; signature: string }
     expect(verify('RSA-SHA256', Buffer.from(envelope.payload, 'base64'), readFileSync(config.getOrThrow<string>('JWT_PUBLIC_KEY_PATH')), Buffer.from(envelope.signature, 'base64'))).toBe(true)
     return JSON.parse(Buffer.from(envelope.payload, 'base64').toString()) as { unitId: string; ticketId: string; activationCode: string; internalIdentifier: string; apiUrl: string }
   }
-  const download = async () => {
-    const response = await f.api('post', `/hospital-units/${unitId}/router-installer`).buffer(true).parse((res, callback) => {
+  const zipEntries = (bytes: Buffer) => {
+    const end = bytes.length - 22
+    expect(bytes.readUInt32LE(end)).toBe(0x06054b50)
+    let offset = bytes.readUInt32LE(end + 16)
+    const entries: Record<string, Buffer> = {}
+    for (let i = 0; i < bytes.readUInt16LE(end + 10); i++) {
+      expect(bytes.readUInt32LE(offset)).toBe(0x02014b50)
+      expect(bytes.readUInt16LE(offset + 10)).toBe(0) // Stored entries preserve the already compressed runtime.
+      const length = bytes.readUInt16LE(offset + 28), local = bytes.readUInt32LE(offset + 42)
+      const name = bytes.subarray(offset + 46, offset + 46 + length).toString()
+      const data = local + 30 + bytes.readUInt16LE(local + 26) + bytes.readUInt16LE(local + 28)
+      entries[name] = bytes.subarray(data, data + bytes.readUInt32LE(offset + 20))
+      offset += 46 + length + bytes.readUInt16LE(offset + 30) + bytes.readUInt16LE(offset + 32)
+    }
+    return entries
+  }
+  const download = async (targetUnit = unitId) => {
+    const response = await f.api('post', `/hospital-units/${targetUnit}/router-installer`).buffer(true).parse((res, callback) => {
       const chunks: Buffer[] = []; res.on('data', (chunk: Buffer) => chunks.push(chunk)); res.on('end', () => callback(null, Buffer.concat(chunks)))
     }).expect(201)
     return decode(response.body as Buffer)
@@ -93,4 +142,95 @@ describe('Company units and scoped Windows Router provisioning', () => {
     await f.database.query("UPDATE router_installer_tickets SET expires_at=now()-interval '1 minute' WHERE id=$1", [ticket.ticketId])
     await activate(ticket).expect(401)
   })
+  it('builds a complete per-unit ZIP on the API without invoking the Windows MSI compiler', async () => {
+    const template = await readFile(join(root, 'base', 'ClimbeSoftRadRouterSetup.exe'))
+    const payload = await readFile(join(root, 'base', 'router.payload.zip'))
+    const releasePath = join(root, 'base', 'router.release.json')
+    const release = await readFile(releasePath, 'utf8')
+    const msiCompiler = jest.spyOn(RouterMsiService.prototype, 'build')
+    const calls = msiCompiler.mock.calls.length
+    config.set('ROUTER_INSTALLER_FORMAT', 'zip')
+    try {
+      const response = await f.api('post', `/hospital-units/${unitId}/router-installer`).buffer(true).parse((res, callback) => {
+        const chunks: Buffer[] = []; res.on('data', (chunk: Buffer) => chunks.push(chunk)); res.on('end', () => callback(null, Buffer.concat(chunks)))
+      }).expect(201)
+      expect(response.headers['content-type']).toContain('application/zip')
+      expect(response.headers['content-disposition']).toContain(`Router-${unitId}.zip`)
+      const entries = zipEntries(response.body as Buffer)
+      expect(Object.keys(entries).sort()).toEqual(['ClimbeSoftRadRouterSetup.exe','LEIA-ME.txt','router.payload.zip','router.profile.json'].sort())
+      expect(entries['ClimbeSoftRadRouterSetup.exe']).toEqual(template)
+      expect(entries['router.payload.zip']).toEqual(payload)
+      const manifest = decode(response.body as Buffer)
+      expect(manifest).toMatchObject({ unitId, internalIdentifier: 'INTERNO-123', installerFormat: 'zip' })
+      expect(msiCompiler).toHaveBeenCalledTimes(calls)
+      await activate(manifest, randomUUID()).expect(201)
+      const before = await f.database.query<unknown[]>('SELECT id FROM router_installer_tickets')
+      await writeFile(releasePath, JSON.stringify({ ...JSON.parse(release) as Record<string, unknown>, signingKeySha256: '0'.repeat(64) }))
+      await f.api('post', `/hospital-units/${unitId}/router-installer`).expect(503)
+      expect(await f.database.query<unknown[]>('SELECT id FROM router_installer_tickets')).toHaveLength(before.length)
+    } finally {
+      await writeFile(releasePath, release)
+      config.set('ROUTER_INSTALLER_FORMAT', 'msi')
+    }
+  })
+  it('sends newly arrived DICOMs over HTTPS from the running folder agent to its own hospital inbox', async () => {
+    const baseUrl = `https://127.0.0.1:${(secure.address() as AddressInfo).port}`
+    const previousUrl = config.getOrThrow<string>('ROUTER_PUBLIC_API_URL')
+    const previousFormat = config.getOrThrow<string>('ROUTER_INSTALLER_FORMAT')
+    const watchDirectory = join(root, 'inbox'), dataDirectory = join(root, 'queue')
+    const storage = f.app.get(R2MultipartStorage)
+    const signPart = jest.spyOn(storage, 'signPart').mockImplementation((_key, id, number) =>
+      Promise.resolve(`${baseUrl}/fixture-parts/${id}/${number}`))
+    let child: ChildProcess | undefined, closed: Promise<unknown> | undefined
+    const until = async (condition: () => Promise<boolean>, stage: string) => {
+      const deadline = Date.now() + 25000
+      while (Date.now() < deadline) {
+        if (child?.exitCode !== null || child.signalCode) throw new Error('Router agent stopped during ' + stage)
+        if (await condition()) return
+        await delay(500)
+      }
+      throw new Error('Timed out waiting for ' + stage)
+    }
+    try {
+      config.set('ROUTER_PUBLIC_API_URL', baseUrl + '/api/v1')
+      config.set('ROUTER_INSTALLER_FORMAT', 'zip')
+      const manifest = await download(f.unit)
+      const installation = responseBody<{ token: string; installationId: string; unitId: string }>(
+        await activate(manifest, randomUUID()).expect(201))
+      await mkdir(watchDirectory)
+      child = spawn(process.execPath, [resolve(__dirname, '../../agent/src/service.mjs')], {
+        windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'],
+        env: { SystemRoot: process.env.SystemRoot, SOURAD_AGENT_CONFIG_STDIN: '1', NODE_EXTRA_CA_CERTS: resolve('secrets/router-local.crt') },
+      })
+      closed = once(child, 'close')
+      child.stdin!.end(JSON.stringify({ source: 'FOLDER', apiUrl: manifest.apiUrl, unitId: installation.unitId,
+        token: installation.token, routerInstallationId: installation.installationId, requireTls: true,
+        watchDirectory, dataDirectory, pollSeconds: 1, stableSeconds: 1 }))
+      await until(() => Promise.resolve(existsSync(join(dataDirectory, 'status.json'))), 'first heartbeat')
+      const units = responseBody<Array<{ id: string; router: { status: string } }>>(
+        await f.api('get', '/hospital-units/admin').expect(200))
+      expect(units.find(row => row.id === f.unit)?.router.status).toBe('ONLINE')
+
+      const images = [1, 2].map(index => syntheticDicom({ institution: 'Hospital Sintetico', instance: `1.2.826.0.1.3680043.10.2026.${index}` }))
+      for (const [index, bytes] of images.entries()) await writeFile(join(watchDirectory, `${index}.dcm`), bytes)
+      type Draft = { id: string; unitId: string; status: string; receipt: { validated: number }; fileCount: number }
+      let draft: Draft | undefined
+      await until(async () => {
+        await f.app.get(ImageIngestionWorker).runBatch()
+        const rows = responseBody<Draft[]>(await f.api('get', '/hospital/intakes').set('X-Unit-Id', f.unit).expect(200))
+        draft = rows.find(row => row.unitId === f.unit)
+        return draft?.status === 'DRAFT' && draft.receipt.validated === images.length
+      }, 'completed hospital reception')
+      expect(draft).toMatchObject({ fileCount: 2, examId: null, fields: { institutionName: 'Hospital Sintetico' },
+        receipt: { expected: 2, validated: 2, receiving: false } })
+      await f.api('get', `/hospital/intakes/${draft!.id}`).set('X-Unit-Id', f.secondUnit).expect(404)
+      for (const [index, bytes] of images.entries()) expect(await readFile(join(watchDirectory, `${index}.dcm`))).toEqual(bytes)
+    } finally {
+      if (child && child.exitCode === null && !child.signalCode) child.kill()
+      await closed
+      signPart.mockRestore()
+      config.set('ROUTER_PUBLIC_API_URL', previousUrl)
+      config.set('ROUTER_INSTALLER_FORMAT', previousFormat)
+    }
+  }, 65000)
 })

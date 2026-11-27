@@ -1,0 +1,20 @@
+{
+  "name": "sourad-dicom-agent",
+  "version": "0.4.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node --use-system-ca src/service.mjs",
+    "diagnose": "node --use-system-ca src/service.mjs --diagnose",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "yauzl": "^3.4.0"
+  },
+  "devDependencies": {
+    "yazl": "^3.3.1"
+  }
+}

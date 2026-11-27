@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common'
 import { ConfigService } from '@nestjs/config'
-import { createCipheriv, createDecipheriv, createHash, randomBytes, sign } from 'node:crypto'
+import { createCipheriv, createDecipheriv, createHash, createPublicKey, randomBytes, sign } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 
 @Injectable()
@@ -8,6 +8,7 @@ export class RouterCryptoService {
   constructor(private readonly config: ConfigService) {}
   private get privateKey() { return readFileSync(this.config.getOrThrow<string>('JWT_PRIVATE_KEY_PATH')) }
   private get encryptionKey() { return createHash('sha256').update(this.config.get<string>('ROUTER_CREDENTIAL_SECRET') || this.privateKey).digest() }
+  get signingKeyFingerprint() { return createHash('sha256').update(createPublicKey(this.privateKey).export({ type: 'spki', format: 'der' })).digest('hex') }
   seal(token: string) {
     const iv = randomBytes(12), cipher = createCipheriv('aes-256-gcm', this.encryptionKey, iv)
     const body = Buffer.concat([cipher.update(token, 'utf8'), cipher.final()])

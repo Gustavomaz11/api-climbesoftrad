@@ -19,7 +19,7 @@ export class RouterInstallerController {
   @Post(':id/router-installer') @RequirePermissions('units.create')
   async download(@Param('id', ParseUUIDPipe) id: string, @Req() request: CompanyAuthenticatedRequest) {
     const result = await this.installers.prepare(id, request.auth), info = await stat(result.file)
-    return new StreamableFile(createReadStream(result.file), { type: 'application/x-msi',
+    return new StreamableFile(createReadStream(result.file), { type: result.contentType,
       disposition: `attachment; filename="${result.filename}"`, length: info.size })
   }
 }
