@@ -2,7 +2,14 @@
 
 ## Escopo
 
-Publicar `backend` como Web Service Node 24 e criar PostgreSQL 17 na mesma região (Virginia). Este deploy não publica os três frontends, Orthanc, OHIF, ClamAV nem um serviço Windows para gerar instaladores Router. Configure os endereços desses componentes quando estiverem disponíveis. O endpoint de download de instaladores permanece dependente do empacotador Windows e da aprovação do Sophos já solicitada à TI.
+O Web Service Node 24 executa a API e usa PostgreSQL 17 na mesma região (Virginia). Os portais, Orthanc, OHIF e ClamAV têm publicação própria. No formato ZIP, a API Linux monta o download de cada hospital a partir de uma versão do Router já produzida e validada em Windows.
+
+## Disponibilizar uma versão do Router na Gestão
+
+1. Receba a versão Windows liberada para distribuição. Ela inclui `ClimbeSoftRadRouterSetup.exe`, `router.payload.zip` e `router.release.json` da mesma versão. Confira a procedência e os hashes com o registro de publicação. O manifesto também identifica a chave pública da API de destino.
+2. A equipe de publicação disponibiliza os três arquivos aprovados na pasta privada `base` de `ROUTER_INSTALLER_ROOT`. Para que estejam presentes após um novo deploy, devem acompanhar o artefato privado de implantação ou estar em armazenamento persistente montado no serviço. [Sistema de arquivos do Render](https://render.com/docs/disks)
+3. Na Gestão, consulte o instalador da unidade ativa e baixe o ZIP. A API confere o conjunto, acrescenta o perfil assinado daquela unidade e entrega o pacote ao usuário autorizado.
+4. No Windows do hospital, extraia o ZIP por inteiro, abra o instalador e confirme a pasta de entrada. Verifique o estado **Online** e o recebimento de um DICOM fictício em **Hospital → Envios de exames → Para conferir**. Valide também o retorno da conexão após reiniciar. A implementação atual inicia quando o usuário do Windows entra na sessão.
 
 ## Configuração do serviço
 

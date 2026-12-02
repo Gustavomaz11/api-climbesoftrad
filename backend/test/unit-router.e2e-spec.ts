@@ -15,6 +15,7 @@ import request from 'supertest'
 import { createOperationalDocumentsFixture, responseBody } from './operational-documents.fixture'
 import { authenticatedTestRequest } from './authenticated-test-request'
 import { RouterMsiService } from '../src/modules/router/router-msi.service'
+import { RouterZipService } from '../src/modules/router/router-zip.service'
 import { R2MultipartStorage } from '../src/modules/file-validation/r2-multipart-storage.service'
 import { ImageIngestionWorker } from '../src/modules/dicom/image-ingestion-worker.service'
 import { syntheticDicom } from './synthetic-documents'
@@ -229,13 +230,26 @@ describe('Company units and scoped Windows Router provisioning', () => {
     await f.database.query("UPDATE router_installer_tickets SET expires_at=now()-interval '1 minute' WHERE id=$1", [ticket.ticketId])
     await activate(ticket).expect(401)
   })
-  it('builds a complete per-unit ZIP on the API without invoking the Windows MSI compiler', async () => {
+  it('keeps the same verified release in a per-unit ZIP during a release update', async () => {
     const template = await readFile(join(root, 'base', 'ClimbeSoftRadRouterSetup.exe'))
     const payload = await readFile(join(root, 'base', 'router.payload.zip'))
     const releasePath = join(root, 'base', 'router.release.json')
     const release = await readFile(releasePath, 'utf8')
     const msiCompiler = jest.spyOn(RouterMsiService.prototype, 'build')
     const calls = msiCompiler.mock.calls.length
+    const zip = f.app.get(RouterZipService)
+    const build = zip.build.bind(zip)
+    const releaseUpdate = jest.spyOn(zip, 'build').mockImplementationOnce(async (...args) => {
+      // The originally validated fixture is no longer at its published path.
+      try {
+        await writeFile(join(root, 'base', 'ClimbeSoftRadRouterSetup.exe'), 'next synthetic template')
+        await writeFile(join(root, 'base', 'router.payload.zip'), 'next synthetic payload')
+        return await build(...args)
+      } finally {
+        await writeFile(join(root, 'base', 'ClimbeSoftRadRouterSetup.exe'), template)
+        await writeFile(join(root, 'base', 'router.payload.zip'), payload)
+      }
+    })
     config.set('ROUTER_INSTALLER_FORMAT', 'zip')
     try {
       const response = await f.api('post', `/hospital-units/${unitId}/router-installer`).buffer(true).parse((res, callback) => {
@@ -248,7 +262,9 @@ describe('Company units and scoped Windows Router provisioning', () => {
       expect(entries['ClimbeSoftRadRouterSetup.exe']).toEqual(template)
       expect(entries['router.payload.zip']).toEqual(payload)
       const manifest = decode(response.body as Buffer)
-      expect(manifest).toMatchObject({ unitId, internalIdentifier: 'INTERNO-123', installerFormat: 'zip' })
+      expect(manifest).toMatchObject({ unitId, internalIdentifier: 'INTERNO-123', installerFormat: 'zip',
+        templateSha256: createHash('sha256').update(entries['ClimbeSoftRadRouterSetup.exe']!).digest('hex'),
+        payloadSha256: createHash('sha256').update(entries['router.payload.zip']!).digest('hex') })
       expect(msiCompiler).toHaveBeenCalledTimes(calls)
       await activate(manifest, randomUUID()).expect(201)
       const before = await f.database.query<unknown[]>('SELECT id FROM router_installer_tickets')
@@ -257,6 +273,7 @@ describe('Company units and scoped Windows Router provisioning', () => {
       await f.api('post', `/hospital-units/${unitId}/router-installer`).expect(503)
       expect(await f.database.query<unknown[]>('SELECT id FROM router_installer_tickets')).toHaveLength(before.length)
     } finally {
+      releaseUpdate.mockRestore()
       await writeFile(releasePath, release)
       config.set('ROUTER_INSTALLER_FORMAT', 'msi')
     }

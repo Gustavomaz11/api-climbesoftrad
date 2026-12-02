@@ -50,7 +50,8 @@ export class RouterInstallerService {
     try {
       const certificate = local && certificatePath ? await readFile(certificatePath, 'utf8') : ''
       const tlsCertificateSha256 = certificate ? new X509Certificate(certificate).fingerprint256.replaceAll(':', '') : ''
-      return { apiUrl, format, templateSha256, payloadSha256, releaseVersion, certificate, tlsCertificateSha256 }
+      return { apiUrl, format, templateSha256, payloadSha256, releaseVersion, certificate, tlsCertificateSha256,
+        files: { template, payload } }
     } catch {
       throw new ServiceUnavailableException('O certificado HTTPS local do Router está indisponível.')
     }
@@ -71,7 +72,7 @@ export class RouterInstallerService {
   async prepare(unitId: string, context: CompanyAccessContext) {
     const unit = await this.scope.requireUnit(unitId, context)
     if (!unit.active) throw new ServiceUnavailableException('Ative a unidade antes de baixar seu Router.')
-    const { apiUrl, format, templateSha256, payloadSha256, releaseVersion, certificate, tlsCertificateSha256 } = await this.readRelease()
+    const { apiUrl, format, templateSha256, payloadSha256, releaseVersion, certificate, tlsCertificateSha256, files } = await this.readRelease()
     const id = randomUUID(), code = randomBytes(32).toString('base64url'), expiresAt = new Date(Date.now() + 7 * 86400000)
     const body = this.crypto.envelope({ schema: 1, installerFormat: format, releaseVersion, unitId, unitName: unit.name, cnpj: unit.cnpj ?? '',
       internalIdentifier: unit.internalIdentifier ?? unit.name, apiUrl, ticketId: id, activationCode: code,
@@ -88,7 +89,7 @@ export class RouterInstallerService {
         VALUES($1,$2,$3,$4,$5,$6)`, [id, context.companyId, unitId, createHash('sha256').update(code).digest('hex'), context.userId, expiresAt])
       await writeFile(join(directory, 'router.profile.json'), body, { mode: 0o600 })
       if (format === 'msi') await this.msi.build(directory, unitId)
-      else await this.zip.build(directory, join(this.root, 'base'), unitId)
+      else await this.zip.build(directory, unitId, { ...files, profile: body })
       await this.audit.record(context, { action: 'ROUTER_INSTALLER_CREATED', resourceType: 'unit', resourceId: unitId, unitId,
         metadata: { ticketId: id, expiresAt: expiresAt.toISOString(), format, releaseVersion } }, manager)
     })
