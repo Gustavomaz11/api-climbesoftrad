@@ -12,8 +12,11 @@ import { RouterMsiService } from './router-msi.service'
 import { RouterZipService } from './router-zip.service'
 import { RouterSetupController, RouterSetupUnitsController } from './router-setup.controller'
 import { RouterSetupService } from './router-setup.service'
+import { RouterReviewService } from './router-review.service'
+import { RouterReviewController } from './router-review.controller'
+import { R2ObjectStorage } from '../exams/r2-object-storage.service'
 
-@Module({ imports: [AuthModule, CompanyAccessModule, TypeOrmModule.forFeature([AuthSessionEntity])], controllers: [RouterInstallerController, RouterActivationController, RouterSetupController, RouterSetupUnitsController],
-  providers: [RouterInstallerService, RouterConnectionsService, RouterActivationService, RouterCryptoService, RouterMsiService, RouterZipService, RouterSetupService],
+@Module({ imports: [AuthModule, CompanyAccessModule, TypeOrmModule.forFeature([AuthSessionEntity])], controllers: [RouterInstallerController, RouterActivationController, RouterSetupController, RouterSetupUnitsController, RouterReviewController],
+  providers: [RouterInstallerService, RouterConnectionsService, RouterActivationService, RouterCryptoService, RouterMsiService, RouterZipService, RouterSetupService, RouterReviewService, R2ObjectStorage],
   exports: [RouterInstallerService, RouterConnectionsService] })
 export class RouterModule {}

@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common'
 import { ConfigService } from '@nestjs/config'
-import { createCipheriv, createDecipheriv, createHash, createPublicKey, randomBytes, sign } from 'node:crypto'
+import { createCipheriv, createDecipheriv, createHash, createPublicKey, randomBytes, sign, verify } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 
 @Injectable()
@@ -22,5 +22,10 @@ export class RouterCryptoService {
   envelope(manifest: object) {
     const body = Buffer.from(JSON.stringify(manifest))
     return Buffer.from(JSON.stringify({ payload: body.toString('base64'), signature: sign('RSA-SHA256', body, this.privateKey).toString('base64') }))
+  }
+  verifyProfile<T>(envelope: { payload: string; signature: string }): T | null {
+    const body = Buffer.from(envelope.payload, 'base64')
+    if (!verify('RSA-SHA256', body, createPublicKey(this.privateKey), Buffer.from(envelope.signature, 'base64'))) return null
+    try { return JSON.parse(body.toString('utf8')) as T } catch { return null }
   }
 }

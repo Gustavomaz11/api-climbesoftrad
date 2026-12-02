@@ -6,10 +6,10 @@ O Web Service Node 24 executa a API e usa PostgreSQL 17 na mesma região (Virgin
 
 ## Disponibilizar uma versão do Router na Gestão
 
-1. Receba a versão Windows liberada para distribuição. Ela inclui `ClimbeSoftRadRouterSetup.exe`, `router.payload.zip` e `router.release.json` da mesma versão. Confira a procedência e os hashes com o registro de publicação. O manifesto também identifica a chave pública da API de destino.
-2. A equipe de publicação disponibiliza os três arquivos aprovados na pasta privada `base` de `ROUTER_INSTALLER_ROOT`. Para que estejam presentes após um novo deploy, devem acompanhar o artefato privado de implantação ou estar em armazenamento persistente montado no serviço. [Sistema de arquivos do Render](https://render.com/docs/disks)
-3. Na Gestão, consulte o instalador da unidade ativa e baixe o ZIP. A API confere o conjunto, acrescenta o perfil assinado daquela unidade e entrega o pacote ao usuário autorizado.
-4. No Windows do hospital, extraia o ZIP por inteiro, abra o instalador e confirme a pasta de entrada. Verifique o estado **Online** e o recebimento de um DICOM fictício em **Hospital → Envios de exames → Para conferir**. Valide também o retorno da conexão após reiniciar. A implementação atual inicia quando o usuário do Windows entra na sessão.
+1. Para a versão com revisão por lote, publique o instalador testado no armazenamento privado R2 em `releases/router/revisao/<sha256>/ClimbeSoftRadRouterSetup.exe`. No Render, configure `ROUTER_REVIEW_INSTALLER_SHA256` com o SHA-256 hexadecimal da mesma compilação. A API confere os bytes antes de entregar o instalador.
+2. Na Gestão, abra **Unidades**, escolha a unidade e baixe o ZIP. O perfil assinado que acompanha o instalador permite vincular vários computadores àquela unidade por sete dias. Cada computador gera a própria credencial de presença, protegida pelo Windows. A API aceita essa credencial apenas para informar se o Router está online.
+3. Em cada PC, extraia o ZIP e execute o instalador. Em **Iniciar → ClimbeSoftRad Router → Configurar**, selecione `router.profile.json` e a pasta de exames. A fila local retoma o monitoramento quando o usuário entra no Windows e recupera arquivos já presentes.
+4. Marque os exames e clique em **Preparar lote**. No Portal Hospital, abra **Importar exames**, selecione o arquivo `.csrlote` e clique em **Confirmar envio do lote**. Após a validação, os estudos ficam em **Para conferir** para o hospital decidir o encaminhamento ao ClimbeSoftRad.
 
 ## Configuração do serviço
 

@@ -21,6 +21,7 @@ const environmentSchema = Joi.object({
   ROUTER_TLS_KEY_PATH: Joi.string().allow('').default(''),
   ROUTER_TLS_CERT_PATH: Joi.string().allow('').default(''),
   ROUTER_INSTALLER_ROOT: Joi.string().default('../instalavel'),
+  ROUTER_REVIEW_INSTALLER_SHA256: Joi.string().pattern(/^[a-f0-9]{64}$/).optional(),
   ROUTER_INSTALLER_FORMAT: Joi.string().valid('zip', 'msi').default('zip'),
   ROUTER_CREDENTIAL_SECRET: Joi.string().min(32).allow('').default(''),
   GEMINI_API_KEY: Joi.string().allow('').default(''),

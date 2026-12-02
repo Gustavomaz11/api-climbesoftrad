@@ -16,6 +16,7 @@ import { createOperationalDocumentsFixture, responseBody } from './operational-d
 import { authenticatedTestRequest } from './authenticated-test-request'
 import { RouterMsiService } from '../src/modules/router/router-msi.service'
 import { RouterZipService } from '../src/modules/router/router-zip.service'
+import { RouterReviewService } from '../src/modules/router/router-review.service'
 import { R2MultipartStorage } from '../src/modules/file-validation/r2-multipart-storage.service'
 import { ImageIngestionWorker } from '../src/modules/dicom/image-ingestion-worker.service'
 import { syntheticDicom } from './synthetic-documents'
@@ -351,4 +352,34 @@ describe('Company units and scoped Windows Router provisioning', () => {
       config.set('ROUTER_INSTALLER_FORMAT', previousFormat)
     }
   }, 65000)
+  it('enrolls independent review-only devices with one management package and keeps their credentials out of uploads', async () => {
+    const review = f.app.get(RouterReviewService)
+    const template = Buffer.from('MZ synthetic review installer')
+    const read = jest.spyOn(review, 'setup').mockResolvedValue(template)
+    config.set('ROUTER_REVIEW_INSTALLER_SHA256', createHash('sha256').update(template).digest('hex'))
+    const path = `/hospital-units/${f.unit}/router-installer`
+    try {
+      await f.api('get', path).set('X-Portal-Kind', 'configuracoes').expect(200, { available: true, mode: 'review' })
+      const hospital = await unitMember(f.unit, 'hospital')
+      await hospital('post', path).set('X-Portal-Kind', 'hospital').expect(403)
+      const pkg = await f.api('post', path).set('X-Portal-Kind','configuracoes').buffer(true).parse((res, cb) => {
+        const chunks: Buffer[] = []; res.on('data', (c: Buffer) => chunks.push(c)); res.on('end', () => cb(null, Buffer.concat(chunks)))
+      }).expect(201)
+      const contents = zipEntries(pkg.body as Buffer)
+      expect(Object.keys(contents).sort()).toEqual(['ClimbeSoftRadRouterSetup.exe','LEIA-ME.txt','router.profile.json'])
+      expect(contents['ClimbeSoftRadRouterSetup.exe']).toEqual(template)
+      const profile = JSON.parse(contents['router.profile.json']!.toString()) as { payload: string; signature: string }
+      const enroll = (deviceId: string, credential: string, p = profile) => request(secure).post('/api/v1/router/review/enroll')
+        .ca(certificate).send({ profile: p, deviceId, credential })
+      const first = randomUUID(), second = randomUUID(), tokenA='rv1_'+ 'a'.repeat(43), tokenB='rv1_'+ 'b'.repeat(43)
+      await enroll(first, tokenA).expect(200)
+      await enroll(first, tokenA).expect(200)
+      await enroll(second, tokenB).expect(200)
+      await enroll(first, 'rv1_'+'c'.repeat(43)).expect(403)
+      await enroll(randomUUID(), 'rv1_'+'d'.repeat(43), {...profile,payload:Buffer.from('{}').toString('base64')}).expect(401)
+      await request(secure).post('/api/v1/router/review/heartbeat').ca(certificate).set('Authorization','Bearer '+tokenA).expect(204)
+      await request(secure).post('/api/v1/dicom-agent/uploads').ca(certificate).set('Authorization','Bearer '+tokenA).send({}).expect(401)
+      expect(await f.database.query('SELECT device_id FROM router_review_devices WHERE unit_id=$1',[f.unit])).toHaveLength(2)
+    } finally { read.mockRestore(); config.set('ROUTER_REVIEW_INSTALLER_SHA256','') }
+  })
 })

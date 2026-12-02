@@ -1,0 +1,33 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="ClimbeSoftRad Router" Manufacturer="ClimbeSoftRad" Version="1.0.0"
+           UpgradeCode="D7D82DB4-7F9B-4B59-A2AF-BC73E86934DF" Scope="perUser" Language="1046">
+    <MajorUpgrade DowngradeErrorMessage="Uma versão mais recente do Router já está instalada." />
+    <MediaTemplate EmbedCab="yes" />
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="VendorDir" Name="ClimbeSoftRad">
+        <Directory Id="AppDir" Name="AplicativoRevisao">
+          <Component Id="Application" Guid="9D8E99B2-21AC-40FB-8C12-1F2304B35B7C">
+            <File Id="ReviewExe" Source="$(var.AppExe)" Name="ClimbeSoftRadRouter.exe" />
+            <RegistryValue Root="HKCU" Key="Software\ClimbeSoftRad\RouterRevisao" Name="Instalado" Type="integer" Value="1" KeyPath="yes" />
+            <RemoveFolder Id="RemoveAppDir" On="uninstall"/>
+          </Component>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenu" Guid="6B676B18-01B9-4AA3-9D7B-DF799063B13C">
+        <Shortcut Id="OpenRouter" Name="ClimbeSoftRad Router" Target="[#ReviewExe]" WorkingDirectory="AppDir" Description="Revisar exames e preparar um lote para o Hospital" />
+        <RegistryValue Root="HKCU" Key="Software\ClimbeSoftRad\RouterRevisao" Name="Menu" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+    <StandardDirectory Id="StartupFolder">
+      <Component Id="SessionStartup" Guid="A56BC6DA-3DDA-431C-B72D-9E4608BD10D4">
+        <Shortcut Id="StartRouter" Name="ClimbeSoftRad Router" Target="[#ReviewExe]" Arguments="--bandeja" WorkingDirectory="AppDir" Description="Monitorar a pasta local após entrar no Windows" />
+        <RegistryValue Root="HKCU" Key="Software\ClimbeSoftRad\RouterRevisao" Name="Inicio" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+    <Feature Id="Review" Title="Fila local de exames" Level="1">
+      <ComponentRef Id="Application"/><ComponentRef Id="StartMenu"/><ComponentRef Id="SessionStartup"/>
+    </Feature>
+  </Package>
+</Wix>

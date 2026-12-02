@@ -9,21 +9,26 @@ import { CompanyContextGuard } from '../companies/company-context.guard'
 import type { CompanyAuthenticatedRequest } from '../companies/company-context.contracts'
 import { ActivateRouterDto, RouterActivationService } from './router-activation.service'
 import { RouterInstallerService } from './router-installer.service'
+import { RouterReviewService } from './router-review.service'
 
 @Controller('hospital-units/:id/router-installer')
 @UseGuards(AccessTokenGuard, PasswordChangedGuard, CompanyContextGuard)
 export class RouterInstallerController {
-  constructor(private readonly installers: RouterInstallerService) {}
+  constructor(private readonly installers: RouterInstallerService, private readonly review: RouterReviewService) {}
 
   @Get()
   @Header('Cache-Control', 'private, no-store')
   availability(@Param('id', ParseUUIDPipe) id: string, @Req() request: CompanyAuthenticatedRequest) {
-    return this.installers.availability(id, request.auth)
+    return this.review.enabled ? this.review.availability(id, request.auth) : this.installers.availability(id, request.auth)
   }
 
   @Post()
   @Header('Cache-Control', 'private, no-store')
   async download(@Param('id', ParseUUIDPipe) id: string, @Req() request: CompanyAuthenticatedRequest) {
+    if (this.review.enabled) {
+      const bytes = await this.review.download(id, request.auth)
+      return new StreamableFile(bytes, { type: 'application/zip', disposition: `attachment; filename="Router-${id}.zip"`, length: bytes.length })
+    }
     const result = await this.installers.prepare(id, request.auth), info = await stat(result.file)
     return new StreamableFile(createReadStream(result.file), { type: result.contentType,
       disposition: `attachment; filename="${result.filename}"`, length: info.size })
