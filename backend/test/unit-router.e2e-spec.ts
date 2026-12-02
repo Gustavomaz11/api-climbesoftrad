@@ -7,12 +7,13 @@ import type { AddressInfo } from 'node:net'
 import { buffer } from 'node:stream/consumers'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { RequestListener } from 'node:http'
-import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 import { createHash, createPublicKey, randomUUID, verify } from 'node:crypto'
 import request from 'supertest'
 import { createOperationalDocumentsFixture, responseBody } from './operational-documents.fixture'
+import { authenticatedTestRequest } from './authenticated-test-request'
 import { RouterMsiService } from '../src/modules/router/router-msi.service'
 import { R2MultipartStorage } from '../src/modules/file-validation/r2-multipart-storage.service'
 import { ImageIngestionWorker } from '../src/modules/dicom/image-ingestion-worker.service'
@@ -93,10 +94,22 @@ describe('Company units and scoped Windows Router provisioning', () => {
     }
     return entries
   }
-  const download = async (targetUnit = unitId) => {
-    const response = await f.api('post', `/hospital-units/${targetUnit}/router-installer`).buffer(true).parse((res, callback) => {
+  const unitMember = async (unit: string, portal: 'configuracoes' | 'hospital' | 'sourad', roleCode: 'HOSPITAL' | 'ADMINISTRATOR' = 'HOSPITAL') => {
+    const roles = responseBody<Array<{ id: string; code: string }>>(await f.api('get', '/access-control/roles').expect(200))
+    const email = `router-${randomUUID()}@example.test`
+    const account = responseBody<{ initialPassword: string }>(await f.api('post', '/company-memberships').send({
+      fullName: 'Operador de teste', email, roleId: roles.find(role => role.code === roleCode)!.id,
+      allUnits: false, unitIds: [unit], allowedPortals: [portal],
+    }).expect(201))
+    const api = await authenticatedTestRequest(f.server, email, account.initialPassword)
+    await api('put', '/auth/password').send({ currentPassword: account.initialPassword, newPassword: 'Senha sintetica do operador 2026!' }).expect(200)
+    return api
+  }
+  const download = async (targetUnit = unitId, actor: Awaited<ReturnType<typeof authenticatedTestRequest>> = f.api) => {
+    const response = await actor('post', `/hospital-units/${targetUnit}/router-installer`).set('X-Portal-Kind', 'configuracoes').buffer(true).parse((res, callback) => {
       const chunks: Buffer[] = []; res.on('data', (chunk: Buffer) => chunks.push(chunk)); res.on('end', () => callback(null, Buffer.concat(chunks)))
     }).expect(201)
+    expect(response.headers['cache-control']).toContain('no-store')
     return decode(response.body as Buffer)
   }
   const activate = (ticket: { ticketId: string; activationCode: string }, device = deviceId) => request(secure).post('/api/v1/router/activate').ca(certificate).send({ ticketId: ticket.ticketId, activationCode: ticket.activationCode, deviceId: device })
@@ -118,6 +131,45 @@ describe('Company units and scoped Windows Router provisioning', () => {
     await f.api('post', `/hospital-units/${unitId}/router-installer`).set('X-Unit-Id', f.secondUnit).expect(404)
     const ticket = await download()
     await request(f.server).post('/api/v1/router/activate').send({ ticketId: ticket.ticketId, activationCode: ticket.activationCode, deviceId }).expect(403)
+  })
+  it('only issues installers to management portal members and only for their authorized units', async () => {
+    const management = await unitMember(unitId, 'configuracoes')
+    const hospital = await unitMember(unitId, 'hospital', 'ADMINISTRATOR')
+    const reporting = await unitMember(unitId, 'sourad', 'ADMINISTRATOR')
+    const own = `/hospital-units/${unitId}/router-installer`
+    const other = `/hospital-units/${f.secondUnit}/router-installer`
+    const before = await f.database.query<unknown[]>('SELECT id FROM router_installer_tickets')
+    await management('get', own).set('X-Portal-Kind', 'configuracoes').expect(200, { available: true })
+    await management('post', '/hospital-units').set('X-Portal-Kind', 'configuracoes').send({ name: 'Sem permissão de cadastro' }).expect(403)
+    for (const method of ['get', 'post'] as const) {
+      await request(f.server)[method]('/api/v1' + own).expect(401)
+      await management(method, other).set('X-Portal-Kind', 'configuracoes').expect(404)
+      await hospital(method, own).expect(403)
+      await hospital(method, own).set('X-Portal-Kind', 'hospital').expect(403)
+      await hospital(method, own).set('X-Portal-Kind', 'configuracoes').expect(403)
+      await reporting(method, own).expect(403)
+      await f.api(method, own).set('X-Portal-Kind', 'hospital').expect(403)
+      await hospital(method, `/hospital/units/${unitId}/router-installer`).set('X-Portal-Kind', 'hospital').expect(404)
+    }
+    expect(await f.database.query<unknown[]>('SELECT id FROM router_installer_tickets')).toHaveLength(before.length)
+    expect(await download(unitId, management)).toMatchObject({ unitId, internalIdentifier: 'INTERNO-123' })
+  })
+  it('keeps a new unit usable when the release is missing and offers download when it becomes available', async () => {
+    const template = join(root, 'base', 'ClimbeSoftRadRouterSetup.exe')
+    let newUnit: string
+    await rename(template, template + '.test')
+    try {
+      config.set('NODE_ENV', 'development')
+      newUnit = responseBody<{ id: string }>(await f.api('post', '/hospital-units').send({ ...company, name: 'Hospital sem pacote', cnpj: '11222333000181' }).expect(201)).id
+      const path = `/hospital-units/${newUnit}/router-installer`
+      await f.api('get', path).expect(200, { available: false })
+      await f.api('post', path).expect(503)
+    } finally {
+      config.set('NODE_ENV', 'test')
+      await rename(template + '.test', template)
+    }
+    await f.api('get', `/hospital-units/${newUnit}/router-installer`).expect(200, { available: true })
+    expect(await download(newUnit)).toMatchObject({ unitId: newUnit })
   })
   it('activates once per device, encrypts credentials, isolates hospitals, and reports online/offline', async () => {
     const ticket = await download()
@@ -166,6 +218,7 @@ describe('Company units and scoped Windows Router provisioning', () => {
       await activate(manifest, randomUUID()).expect(201)
       const before = await f.database.query<unknown[]>('SELECT id FROM router_installer_tickets')
       await writeFile(releasePath, JSON.stringify({ ...JSON.parse(release) as Record<string, unknown>, signingKeySha256: '0'.repeat(64) }))
+      await f.api('get', `/hospital-units/${unitId}/router-installer`).expect(200, { available: false })
       await f.api('post', `/hospital-units/${unitId}/router-installer`).expect(503)
       expect(await f.database.query<unknown[]>('SELECT id FROM router_installer_tickets')).toHaveLength(before.length)
     } finally {
@@ -173,7 +226,7 @@ describe('Company units and scoped Windows Router provisioning', () => {
       config.set('ROUTER_INSTALLER_FORMAT', 'msi')
     }
   })
-  it('sends newly arrived DICOMs over HTTPS from the running folder agent to its own hospital inbox', async () => {
+  it('sends folder DICOMs to their hospital and publishes the exam only after hospital confirmation', async () => {
     const baseUrl = `https://127.0.0.1:${(secure.address() as AddressInfo).port}`
     const previousUrl = config.getOrThrow<string>('ROUTER_PUBLIC_API_URL')
     const previousFormat = config.getOrThrow<string>('ROUTER_INSTALLER_FORMAT')
@@ -194,6 +247,7 @@ describe('Company units and scoped Windows Router provisioning', () => {
     try {
       config.set('ROUTER_PUBLIC_API_URL', baseUrl + '/api/v1')
       config.set('ROUTER_INSTALLER_FORMAT', 'zip')
+      const hospital = await unitMember(f.unit, 'hospital')
       const manifest = await download(f.unit)
       const installation = responseBody<{ token: string; installationId: string; unitId: string }>(
         await activate(manifest, randomUUID()).expect(201))
@@ -217,13 +271,25 @@ describe('Company units and scoped Windows Router provisioning', () => {
       let draft: Draft | undefined
       await until(async () => {
         await f.app.get(ImageIngestionWorker).runBatch()
-        const rows = responseBody<Draft[]>(await f.api('get', '/hospital/intakes').set('X-Unit-Id', f.unit).expect(200))
+        const rows = responseBody<Draft[]>(await hospital('get', '/hospital/intakes').set('X-Portal-Kind', 'hospital').expect(200))
         draft = rows.find(row => row.unitId === f.unit)
         return draft?.status === 'DRAFT' && draft.receipt.validated === images.length
       }, 'completed hospital reception')
       expect(draft).toMatchObject({ fileCount: 2, examId: null, fields: { institutionName: 'Hospital Sintetico' },
         receipt: { expected: 2, validated: 2, receiving: false } })
       await f.api('get', `/hospital/intakes/${draft!.id}`).set('X-Unit-Id', f.secondUnit).expect(404)
+      const intakePath = `/hospital/intakes/${draft!.id}`
+      const review = responseBody<{ version: number; fields: Record<string, unknown>; examId: string | null }>(
+        await hospital('get', intakePath).set('X-Portal-Kind', 'hospital').expect(200))
+      expect(review.examId).toBeNull()
+      const submission = responseBody<{ examId: string; status: string }>(
+        await hospital('post', intakePath + '/submit').set('X-Portal-Kind', 'hospital').send({
+          expectedVersion: review.version,
+          fields: { ...review.fields, country: 'Brasil', priority: 'ROTINA', performedAt: '2026-11-10T10:00:00-03:00' },
+        }).expect(201))
+      expect(submission.status).toBe('SUBMITTED')
+      const central = responseBody<{ items: Array<{ id: string }> }>(await f.api('get', '/exams').set('X-Portal-Kind', 'sourad').expect(200))
+      expect(central.items.some(exam => exam.id === submission.examId)).toBe(true)
       for (const [index, bytes] of images.entries()) expect(await readFile(join(watchDirectory, `${index}.dcm`))).toEqual(bytes)
     } finally {
       if (child && child.exitCode === null && !child.signalCode) child.kill()

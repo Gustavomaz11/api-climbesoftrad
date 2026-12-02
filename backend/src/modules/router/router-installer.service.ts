@@ -19,16 +19,15 @@ export class RouterInstallerService {
   get root() { return resolve(this.config.get<string>('ROUTER_INSTALLER_ROOT') || '../instalavel') }
   get apiUrl() {
     const value = this.config.get<string>('ROUTER_PUBLIC_API_URL') || this.config.get<string>('PUBLIC_API_URL') || ''
-    const url = new URL(value)
-    if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash)
+    const url = URL.canParse(value) ? new URL(value) : null
+    if (!url || url.protocol !== 'https:' || url.username || url.password || url.search || url.hash)
       throw new ServiceUnavailableException('Configure um endereço HTTPS da API para gerar o Router.')
     return url.toString().replace(/\/$/, '')
   }
-  async prepare(unitId: string, context: CompanyAccessContext) {
-    const unit = await this.scope.requireUnit(unitId, context)
-    if (!unit.active) throw new ServiceUnavailableException('Ative a unidade antes de baixar seu Router.')
+  private async readRelease() {
     const apiUrl = this.apiUrl
     const format = this.config.get<string>('ROUTER_INSTALLER_FORMAT') || 'zip'
+    if (format !== 'zip' && format !== 'msi') throw new ServiceUnavailableException('Formato de instalador indisponível.')
     let template: Buffer, payload: Buffer
     try { template = await readFile(join(this.root, 'base', 'ClimbeSoftRadRouterSetup.exe')); payload = await readFile(join(this.root, 'base', 'router.payload.zip')) }
     catch (error) {
@@ -42,20 +41,44 @@ export class RouterInstallerService {
       let release: { templateSha256: string; payloadSha256: string; signingKeySha256: string; routerVersion: string }
       try { release = JSON.parse(await readFile(join(this.root, 'base', 'router.release.json'), 'utf8')) as typeof release }
       catch { throw new ServiceUnavailableException('A versão do aplicativo Router não foi preparada no servidor.') }
-      if (release.templateSha256 !== templateSha256 || release.payloadSha256 !== payloadSha256 || release.signingKeySha256 !== this.crypto.signingKeyFingerprint)
+      if (!release || !release.routerVersion || release.templateSha256 !== templateSha256 || release.payloadSha256 !== payloadSha256 || release.signingKeySha256 !== this.crypto.signingKeyFingerprint)
         throw new ServiceUnavailableException('Recompile o Router com a chave pública desta API antes de distribuir o instalador.')
       releaseVersion = release.routerVersion
     }
-    const id = randomUUID(), code = randomBytes(32).toString('base64url'), expiresAt = new Date(Date.now() + 7 * 86400000)
     const certificatePath = this.config.get<string>('ROUTER_TLS_CERT_PATH')
     const local = ['localhost', '127.0.0.1', '[::1]'].includes(new URL(apiUrl).hostname)
-    const certificate = local && certificatePath ? await readFile(certificatePath, 'utf8') : ''
+    try {
+      const certificate = local && certificatePath ? await readFile(certificatePath, 'utf8') : ''
+      const tlsCertificateSha256 = certificate ? new X509Certificate(certificate).fingerprint256.replaceAll(':', '') : ''
+      return { apiUrl, format, templateSha256, payloadSha256, releaseVersion, certificate, tlsCertificateSha256 }
+    } catch {
+      throw new ServiceUnavailableException('O certificado HTTPS local do Router está indisponível.')
+    }
+  }
+
+  async availability(unitId: string, context: CompanyAccessContext) {
+    const unit = await this.scope.requireUnit(unitId, context)
+    if (!unit.active) return { available: false }
+    try {
+      await this.readRelease()
+      return { available: true }
+    } catch (error) {
+      if (error instanceof ServiceUnavailableException) return { available: false }
+      throw error
+    }
+  }
+
+  async prepare(unitId: string, context: CompanyAccessContext) {
+    const unit = await this.scope.requireUnit(unitId, context)
+    if (!unit.active) throw new ServiceUnavailableException('Ative a unidade antes de baixar seu Router.')
+    const { apiUrl, format, templateSha256, payloadSha256, releaseVersion, certificate, tlsCertificateSha256 } = await this.readRelease()
+    const id = randomUUID(), code = randomBytes(32).toString('base64url'), expiresAt = new Date(Date.now() + 7 * 86400000)
     const body = this.crypto.envelope({ schema: 1, installerFormat: format, releaseVersion, unitId, unitName: unit.name, cnpj: unit.cnpj ?? '',
       internalIdentifier: unit.internalIdentifier ?? unit.name, apiUrl, ticketId: id, activationCode: code,
       expiresAt: expiresAt.toISOString(), tlsCertificatePem: certificate,
       templateSha256,
       payloadSha256,
-      tlsCertificateSha256: certificate ? new X509Certificate(certificate).fingerprint256.replaceAll(':', '') : '' })
+      tlsCertificateSha256 })
     const filename = `Router-${unitId}.${format}`, directory = join(this.root, unitId, id)
     await mkdir(directory, { recursive: true })
     const file = join(directory, filename)
