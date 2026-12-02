@@ -40,8 +40,6 @@ const environmentSchema = Joi.object({
   UPLOAD_DICOM_MAX_BYTES: Joi.number().integer().min(1).max(2147483647).default(1024*1024*1024),
   UPLOAD_SESSION_HOURS: Joi.number().integer().min(1).max(48).default(24),
   UPLOAD_BROWSER_TRANSPORT:Joi.string().valid('API','DIRECT').default('API'),
-  CLAMAV_HOST: Joi.string().hostname().allow('').default(''),
-  CLAMAV_PORT: Joi.number().port().default(3310),
   ORTHANC_INTERNAL_URL: Joi.string().uri({ scheme: ['http','https'] }).allow('').default(''),
   ORTHANC_USERNAME: Joi.string().allow('').default(''),
   ORTHANC_PASSWORD: Joi.string().allow('').default(''),

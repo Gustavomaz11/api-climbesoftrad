@@ -43,7 +43,7 @@ export class UploadValidationWorker {
       .orderBy('u.created_at', 'ASC')
       .take(8)
       .getMany()
-    // Bound simultaneous downloads/scans while allowing a study to advance as a batch.
+    // Limit simultaneous downloads and validations for each batch.
     for (let offset = 0; offset < sessions.length; offset += 4) {
       await Promise.all(sessions.slice(offset, offset + 4).map(async session => {
         if (session.status === 'APPROVED') await this.publishAttachment(session)

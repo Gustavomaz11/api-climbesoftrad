@@ -2,14 +2,12 @@ import sharp from 'sharp'
 import { createOperationalDocumentsFixture, responseBody } from './operational-documents.fixture'
 import { authenticatedTestRequest } from './authenticated-test-request'
 import { syntheticSignature } from './synthetic-signature'
-import { ValidationUnavailable } from '../src/modules/file-validation/clamav-scanner.service'
 
 describe('Required physician signature onboarding', () => {
   let f: Awaited<ReturnType<typeof createOperationalDocumentsFixture>>
   let doctor: Awaited<ReturnType<typeof authenticatedTestRequest>>, initialPassword: string
   beforeAll(async () => {
     f = await createOperationalDocumentsFixture()
-    f.scanner.scan.mockRejectedValue(new ValidationUnavailable('Scanner unavailable in the cloud'))
     const account = responseBody<{ initialPassword: string }>(await f.api('post', '/physicians').send({ email: 'doctor-13579se@integration.test', name: 'Médico de teste', crm: '13579/SE', allUnits: true }).expect(201))
     initialPassword = account.initialPassword
     doctor = await authenticatedTestRequest(f.server, '13579/SE', initialPassword)
@@ -32,7 +30,6 @@ describe('Required physician signature onboarding', () => {
     expect(saved.signature.id).toBeTruthy()
     expect(responseBody<{ mustUploadSignature: boolean }>(await doctor('get', '/auth/me').expect(200)).mustUploadSignature).toBe(false)
     await doctor('get', '/exams').expect(200)
-    expect(f.scanner.scan).not.toHaveBeenCalled()
   })
   it('keeps the signature private to its physician and rejects administrative impersonation', async () => {
     await f.api('get', '/physicians/me/signature').expect(403)

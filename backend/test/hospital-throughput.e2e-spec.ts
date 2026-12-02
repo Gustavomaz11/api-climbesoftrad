@@ -22,11 +22,12 @@ describe('Hospital study throughput with complete receipt enforcement', () => {
       await f.database.getRepository(UploadSessionEntity).update(id, { status: 'RECEIVED' })
     }
     let active = 0, maximum = 0
-    f.scanner.scan.mockImplementation(async () => {
+    const readObject = f.multipart.stream.getMockImplementation()!
+    f.multipart.stream.mockImplementation(async key => {
       maximum = Math.max(maximum, ++active)
       await delay(50)
       active--
-      return 'CLEAN'
+      return readObject(key)
     })
     const worker = f.app.get(ImageIngestionWorker)
     await worker.runBatch()
@@ -40,6 +41,6 @@ describe('Hospital study throughput with complete receipt enforcement', () => {
     expect(ready).toMatchObject({ id: partial!.id, status: 'DRAFT', receipt: { expected: total, validated: total } })
     const detail = responseBody<{ files: unknown[] }>(await f.api('get', `/hospital/intakes/${ready!.id}`).expect(200))
     expect(detail.files).toHaveLength(total)
-    expect(f.scanner.scan).toHaveBeenCalledTimes(total)
+    expect(f.multipart.stream).toHaveBeenCalledTimes(total)
   }, 30000)
 })

@@ -18,8 +18,8 @@ import { validateExamAttachment } from './exam-attachment.policy'
 import {
   FileValidationService,
   InvalidUploadedFile,
+  ValidationUnavailable,
 } from '../file-validation/file-validation.service'
-import { ValidationUnavailable } from '../file-validation/clamav-scanner.service'
 import { WorkflowStoreService } from '../exam-workflow/workflow-store.service'
 
 @Injectable()
@@ -48,7 +48,7 @@ export class ExamAttachmentWriterService {
       if (error instanceof InvalidUploadedFile) throw new BadRequestException(error.message)
       if (error instanceof ValidationUnavailable)
         throw new ServiceUnavailableException(
-          'Arquivo não liberado: varredura indisponível. Utilize upload retomável para conservar o envio em quarentena.',
+          'Validação do arquivo indisponível. Utilize o upload retomável para conservar o envio em quarentena.',
         )
       throw error
     }

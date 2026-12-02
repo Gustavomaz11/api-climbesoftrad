@@ -8,7 +8,6 @@ import {
   type DicomUploadMetadata,
 } from '../src/modules/dicom/dicom-ingestion.service'
 import { UploadValidationWorker } from '../src/modules/document-uploads/upload-validation-worker.service'
-import { ValidationUnavailable } from '../src/modules/file-validation/clamav-scanner.service'
 import { createOperationalDocumentsFixture, responseBody } from './operational-documents.fixture'
 import { syntheticDicom, syntheticPdf } from './synthetic-documents'
 import { uploadPartSize } from '../src/modules/document-uploads/upload.policy'
@@ -118,8 +117,8 @@ describe('Resumable files and DICOM ingestion (e2e)', () => {
       })
       .expect(400)
   })
-  it('quarantines unavailable scans and rejects invalid bytes or hashes', async () => {
-    f.scanner.scan.mockRejectedValueOnce(new ValidationUnavailable('offline'))
+  it('quarantines unavailable objects, retries validation and rejects invalid bytes or hashes', async () => {
+    f.multipart.stream.mockRejectedValueOnce(new Error('Storage temporarily unavailable'))
     const quarantined = await upload(await syntheticPdf(), 'ATTACHMENT')
     expect(quarantined.status).toBe('QUARANTINED')
     await f.api('post', `/uploads/${quarantined.id}/reprocess`).expect(201)

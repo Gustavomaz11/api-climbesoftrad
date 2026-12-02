@@ -2,7 +2,7 @@
 
 ## Escopo
 
-O Web Service Node 24 executa a API e usa PostgreSQL 17 na mesma região (Virginia). Os portais, Orthanc, OHIF e ClamAV têm publicação própria. No formato ZIP, a API Linux monta o download de cada hospital a partir de uma versão do Router já produzida e validada em Windows.
+O Web Service Node 24 executa a API e usa PostgreSQL 17 na mesma região (Virginia). Os portais, o Orthanc e o OHIF têm publicação própria. No formato ZIP, a API Linux monta o download de cada hospital a partir de uma versão do Router já produzida e validada em Windows.
 
 ## Disponibilizar uma versão do Router na Gestão
 
@@ -32,7 +32,7 @@ O Render termina o HTTPS. Configure `TRUST_PROXY_HOPS=1`, mantenha cookies segur
 
 `PUBLIC_API_URL` e `ROUTER_PUBLIC_API_URL` devem conter a URL HTTPS real mais `/api/v1`. `FRONTEND_ORIGIN` aceita origens HTTPS exatas separadas por vírgula. Até publicar os fronts, pode autorizar somente a própria origem HTTPS da API para verificação administrativa. Isso não disponibiliza uma interface de usuário. Quando publicar os fronts, cadastrar suas origens e conferir a política de cookies entre os domínios.
 
-A análise Gemini permanece desabilitada nesta publicação; a integração existente é um protótipo de pesquisa separado da operação clínica. R2 é necessário para arquivos. Sem Orthanc/ClamAV/OHIF disponíveis, a API de cadastros pode funcionar, mas o recebimento e a visualização DICOM não estão homologados na nuvem.
+A análise Gemini permanece desabilitada nesta publicação; a integração existente é um protótipo de pesquisa separado da operação clínica. R2 é necessário para arquivos. A API valida a integridade e o formato dos DICOM antes de liberá-los para conferência. A visualização das imagens depende do Orthanc e do OHIF.
 
 ## Validação e dados
 

@@ -12,7 +12,6 @@ import { AdminAccountProvisioner } from '../src/modules/auth/admin-account.provi
 import { OperationalAuditService } from '../src/modules/companies/operational-audit.service'
 import { R2ObjectStorage } from '../src/modules/exams/r2-object-storage.service'
 import { resetCompanyTestDatabase } from './reset-company-test-database'
-import { ClamAvScanner } from '../src/modules/file-validation/clamav-scanner.service'
 import { syntheticSignature } from './synthetic-signature'
 
 const bodyAs = <T>(response: Response) => response.body as T
@@ -149,8 +148,6 @@ describe('Companies and unit isolation (e2e)', () => {
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(R2ObjectStorage)
       .useValue(storage)
-      .overrideProvider(ClamAvScanner)
-      .useValue({ scan: () => Promise.resolve('CLEAN') })
       .compile()
     app = moduleRef.createNestApplication()
     app.use(cookieParser())

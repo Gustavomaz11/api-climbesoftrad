@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common'
+import { ConflictException, Injectable, NotFoundException } from '@nestjs/common'
 import { DataSource } from 'typeorm'
 import { ExamAttachmentEntity } from '../../database/entities/exam-attachment.entity'
 import { ExamEntity } from '../../database/entities/exam.entity'
@@ -23,6 +23,8 @@ export class AttachmentRevalidationService {
       .getRepository(ExamAttachmentEntity)
       .findOne({ where: { id, examId, companyId: context.companyId }, relations: { object: true } })
     if (!attachment) throw new NotFoundException('Anexo não encontrado.')
+    if (attachment.validationStatus === 'REJECTED')
+      throw new ConflictException('Anexo rejeitado. Envie um arquivo substituto.')
     let status: ExamAttachmentEntity['validationStatus'] = 'APPROVED',
       reason: string | null = null
     try {
@@ -32,7 +34,7 @@ export class AttachmentRevalidationService {
       reason =
         error instanceof InvalidUploadedFile
           ? error.message
-          : 'Varredura ou armazenamento indisponível.'
+          : 'Validação ou armazenamento indisponível.'
     }
     await this.database.transaction(async (manager) => {
       await manager

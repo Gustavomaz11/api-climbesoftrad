@@ -6,18 +6,15 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
-import { ClamAvScanner, ValidationUnavailable } from './clamav-scanner.service'
 import { inspectDicom, inspectDocument } from './file-format-inspector'
 import { mapDicomMetadata } from '../dicom/dicom-metadata.policy'
 import { R2MultipartStorage } from './r2-multipart-storage.service'
 
 export class InvalidUploadedFile extends Error {}
+export class ValidationUnavailable extends Error {}
 @Injectable()
 export class FileValidationService {
-  constructor(
-    private readonly storage: R2MultipartStorage,
-    private readonly scanner: ClamAvScanner,
-  ) {}
+  constructor(private readonly storage: R2MultipartStorage) {}
   async stored(input: {
     storageKey: string
     kind: string
@@ -63,22 +60,18 @@ export class FileValidationService {
       await pipeline(stream, checker, createWriteStream(path, { flags: 'wx' }))
       if (size !== input.sizeBytes || hash.digest('hex') !== input.sha256)
         throw new InvalidUploadedFile('Integridade ou tamanho divergente.')
-      let metadata:
-        | (ReturnType<typeof mapDicomMetadata> & { tags: Awaited<ReturnType<typeof inspectDicom>> })
-        | undefined
       try {
         if (input.kind === 'DICOM') {
           const tags = await inspectDicom(path)
-          metadata = { ...mapDicomMetadata(tags), tags }
-        } else await inspectDocument(path, input.contentType)
+          return { ...mapDicomMetadata(tags), tags }
+        }
+        await inspectDocument(path, input.contentType)
+        return null
       } catch {
         throw new InvalidUploadedFile(
           'Conteúdo inválido, formato incompatível ou cabeçalho DICOM não suportado.',
         )
       }
-      if ((await this.scanner.scan(path)) !== 'CLEAN')
-        throw new InvalidUploadedFile('Arquivo rejeitado pela varredura.')
-      return metadata ?? null
     } finally {
       stream.destroy()
       await unlink(path).catch(() => {})

@@ -8,14 +8,13 @@ import { CreateBucketCommand } from '@aws-sdk/client-s3'
 import request from 'supertest'
 import { R2ObjectStorage } from '../src/modules/exams/r2-object-storage.service'
 import { R2MultipartStorage } from '../src/modules/file-validation/r2-multipart-storage.service'
-import { ClamAvScanner } from '../src/modules/file-validation/clamav-scanner.service'
 import { OrthancArchiveService } from '../src/modules/dicom/orthanc-archive.service'
 import { ImageIngestionWorker } from '../src/modules/dicom/image-ingestion-worker.service'
 import { createOperationalDocumentsFixture, responseBody } from './operational-documents.fixture'
 import { syntheticDicom, syntheticPdf } from './synthetic-documents'
 import { uploadPartSize } from '../src/modules/document-uploads/upload.policy'
 const integration = process.env.SOURAD_DICOM_QA_CONFIG ? describe : describe.skip
-integration('Real S3 SDK, ClamAV, Orthanc and DICOMweb (synthetic data)', () => {
+integration('Real S3 SDK, Orthanc and DICOMweb (synthetic data)', () => {
   let f: Awaited<ReturnType<typeof createOperationalDocumentsFixture>>
   let exam: { id: string; patientId: string }
   let qaSettings: Record<string, unknown>
@@ -66,25 +65,22 @@ integration('Real S3 SDK, ClamAV, Orthanc and DICOMweb (synthetic data)', () => 
       CLOUDFLARE_R2_ACCESS_KEY: 'synthetic-access',
       CLOUDFLARE_R2_SECRET_KEY: 'synthetic-secret',
       OBJECT_STORAGE_FORCE_PATH_STYLE: true,
-      CLAMAV_HOST: settings.clamavHost,
-      CLAMAV_PORT: settings.clamavPort,
       ORTHANC_INTERNAL_URL: settings.orthancUrl,
       ORTHANC_USERNAME: settings.orthancUsername,
       ORTHANC_PASSWORD: settings.orthancPassword,
     })
     const objects = new R2ObjectStorage(config),
       multipart = new R2MultipartStorage(objects),
-      scanner = new ClamAvScanner(config),
       archive = new OrthancArchiveService(config)
     await objects.getClient().send(new CreateBucketCommand({ Bucket: objects.bucket }))
-    f = await createOperationalDocumentsFixture({ objects, multipart, scanner, archive })
+    f = await createOperationalDocumentsFixture({ objects, multipart, archive })
     f.app.get(ConfigService).set('OHIF_VIEWER_URL', 'http://localhost:8050/viewer')
     exam = await f.exam()
   }, 60000)
   afterAll(async () => {
     await f?.app.close()
   })
-  it('uploads a large document with real signed parts and scans the complete stored bytes', async () => {
+  it('uploads a large document with real signed parts and validates the complete stored bytes', async () => {
     const pdf = Buffer.concat([await syntheticPdf(), Buffer.alloc(uploadPartSize, ' ')])
     expect((await upload(pdf, 'ATTACHMENT')).status).toBe('PUBLISHED')
   }, 60000)

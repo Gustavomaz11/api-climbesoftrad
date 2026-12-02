@@ -13,11 +13,10 @@ import { initialCompanyId } from '../src/database/migrations/schema/legacy-compa
 import { resetCompanyTestDatabase } from './reset-company-test-database'
 import { Readable } from 'node:stream'
 import { R2MultipartStorage } from '../src/modules/file-validation/r2-multipart-storage.service'
-import { ClamAvScanner } from '../src/modules/file-validation/clamav-scanner.service'
 import { OrthancArchiveService } from '../src/modules/dicom/orthanc-archive.service'
 
 export const responseBody = <T>(response: request.Response) => response.body as T
-export const createOperationalDocumentsFixture = async (providers: {objects?:R2ObjectStorage;multipart?:R2MultipartStorage;scanner?:ClamAvScanner;archive?:OrthancArchiveService} = {}) => {
+export const createOperationalDocumentsFixture = async (providers: {objects?:R2ObjectStorage;multipart?:R2MultipartStorage;archive?:OrthancArchiveService} = {}) => {
   const stored = new Map<string, { body: Buffer; metadata?: Record<string, string> }>()
   const pending = new Map<string, { key: string; sha256: string; parts: Map<number, Buffer> }>()
   const multipart = {
@@ -54,7 +53,6 @@ export const createOperationalDocumentsFixture = async (providers: {objects?:R2O
     }),
     stream: jest.fn((key: string) => Promise.resolve(Readable.from(stored.get(key)!.body))),
   }
-  const scanner = { scan: jest.fn(() => Promise.resolve('CLEAN')) }
   const archive = {
     configured: true,
     store: jest.fn(async (stream: Readable) => {
@@ -91,8 +89,6 @@ export const createOperationalDocumentsFixture = async (providers: {objects?:R2O
     .useValue(providers.objects ?? storage)
     .overrideProvider(R2MultipartStorage)
     .useValue(providers.multipart ?? multipart)
-    .overrideProvider(ClamAvScanner)
-    .useValue(providers.scanner ?? scanner)
     .overrideProvider(OrthancArchiveService)
     .useValue(providers.archive ?? archive)
     .compile()
@@ -176,7 +172,6 @@ export const createOperationalDocumentsFixture = async (providers: {objects?:R2O
     exam,
     multipart,
     pending,
-    scanner,
     archive,
     server,
   }

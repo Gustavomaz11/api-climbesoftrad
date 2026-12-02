@@ -174,7 +174,7 @@ describe('Classified exam documents, versions and patient history (e2e)', () => 
       await runner.release()
     }
   })
-  it('holds legacy signature-only files until authorized structural and malware revalidation',async()=>{
+  it('holds legacy signature-only files until authorized structural revalidation',async()=>{
     const target=await fixture.exam(),created=responseBody<{id:string}>(await upload(target.id).expect(201))
     await fixture.database.getRepository(ExamAttachmentEntity).update(created.id,{validationStatus:'SIGNATURE_VALIDATED'})
     await fixture.api('get',`/exams/${target.id}/attachments/${created.id}/access`).expect(409)
@@ -182,5 +182,13 @@ describe('Classified exam documents, versions and patient history (e2e)', () => 
     await fixture.api('get',`/exams/${target.id}/attachments/${created.id}/access`).expect(200)
     const saved=await fixture.database.getRepository(ExamAttachmentEntity).findOneByOrFail({id:created.id})
     expect(saved.version).toBe(1);expect(saved.validationStatus).toBe('APPROVED')
+  })
+  it('keeps a previously rejected attachment blocked when reprocessing is requested', async () => {
+    const exam = await fixture.exam()
+    const attachment = responseBody<{ id: string }>(await upload(exam.id).expect(201))
+    await fixture.database.getRepository(ExamAttachmentEntity).update(attachment.id, { validationStatus: 'REJECTED' })
+    const path = `/exams/${exam.id}/attachments/${attachment.id}`
+    await fixture.api('post', path + '/reprocess').expect(409)
+    await fixture.api('get', path + '/access').expect(409)
   })
 })
