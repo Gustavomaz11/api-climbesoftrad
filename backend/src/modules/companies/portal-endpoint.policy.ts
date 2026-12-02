@@ -3,7 +3,7 @@ import type { CompanyAccessContext } from './company-context.contracts'
 import { portalDeniedMessage, portalKinds, type PortalKind } from './portal-access'
 
 const clinical = ['ExamsController', 'PatientsController', 'PatientImportController', 'PatientReviewsController', 'ExamAttachmentsController', 'DicomViewerController', 'ResearchAiController', 'ResearchViewerController']
-const management = ['CompanyMembershipsController', 'CompanySettingsController', 'CompaniesController', 'AccessControlController', 'HospitalUnitsController', 'PhysiciansController', 'PhysicianQualificationsController', 'ExamPricingController', 'RouterInstallerController']
+const management = ['CompanyMembershipsController', 'CompanySettingsController', 'CompaniesController', 'AccessControlController', 'HospitalUnitsController', 'PhysiciansController', 'PhysicianQualificationsController', 'ExamPricingController', 'RouterInstallerController', 'RouterSetupController']
 
 const endpointPortals = (controller: string, method: string): readonly PortalKind[] => {
   if (controller === 'PhysicianSignatureController' || controller === 'UploadController') return portalKinds

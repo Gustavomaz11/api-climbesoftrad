@@ -10,8 +10,10 @@ import { RouterActivationService } from './router-activation.service'
 import { RouterCryptoService } from './router-crypto.service'
 import { RouterMsiService } from './router-msi.service'
 import { RouterZipService } from './router-zip.service'
+import { RouterSetupController, RouterSetupUnitsController } from './router-setup.controller'
+import { RouterSetupService } from './router-setup.service'
 
-@Module({ imports: [AuthModule, CompanyAccessModule, TypeOrmModule.forFeature([AuthSessionEntity])], controllers: [RouterInstallerController, RouterActivationController],
-  providers: [RouterInstallerService, RouterConnectionsService, RouterActivationService, RouterCryptoService, RouterMsiService, RouterZipService],
+@Module({ imports: [AuthModule, CompanyAccessModule, TypeOrmModule.forFeature([AuthSessionEntity])], controllers: [RouterInstallerController, RouterActivationController, RouterSetupController, RouterSetupUnitsController],
+  providers: [RouterInstallerService, RouterConnectionsService, RouterActivationService, RouterCryptoService, RouterMsiService, RouterZipService, RouterSetupService],
   exports: [RouterInstallerService, RouterConnectionsService] })
 export class RouterModule {}
