@@ -13,6 +13,10 @@ import { HospitalDicomViewerService } from './hospital-dicom-viewer.service'
 @UseGuards(AccessTokenGuard, PasswordChangedGuard, CompanyContextGuard, PermissionGuard)
 export class HospitalIntakesController {
   constructor(private readonly intakes: HospitalIntakesService, private readonly viewer: HospitalDicomViewerService) {}
+  @Get('deliveries/:unitId/:deliveryId') @RequirePermissions('hospital.intake.view', 'dicom.import')
+  manualDelivery(@Param('unitId', ParseUUIDPipe) unitId: string, @Param('deliveryId', ParseUUIDPipe) deliveryId: string, @Req() request: CompanyAuthenticatedRequest) {
+    return this.intakes.manualDelivery(unitId, deliveryId, request.auth)
+  }
   @Post(':id/images/viewer') @RequirePermissions('hospital.intake.view') viewImages(@Param('id', ParseUUIDPipe) id: string, @Req() request: CompanyAuthenticatedRequest) {
     return this.viewer.create(id, request.auth)
   }

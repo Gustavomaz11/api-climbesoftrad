@@ -19,6 +19,10 @@ export class HospitalIntakesService {
     private readonly publisher: HospitalReferralPublisher, private readonly audit: OperationalAuditService,
     private readonly routes: HospitalReferralRoutesService, private readonly receipt: HospitalReceiptService) {}
 
+  async manualDelivery(unitId: string, deliveryId: string, context: CompanyAccessContext) {
+    await this.scope.requireUnit(unitId, context)
+    return this.receipt.manualDelivery(context.companyId, unitId, context.userId, deliveryId)
+  }
   async list(context: CompanyAccessContext) {
     const rows = await this.database.getRepository(HospitalIntakeEntity).find({
       where: { companyId: context.companyId, ...(context.allUnits ? {} : { unitId: In(context.unitIds) }) },

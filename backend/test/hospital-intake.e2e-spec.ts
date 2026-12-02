@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { ConfigService } from '@nestjs/config'
 import request from 'supertest'
 import { initialCompanyId } from '../src/database/migrations/schema/legacy-company-mapping'
 import { UploadSessionEntity } from '../src/database/entities/upload-session.entity'
@@ -11,6 +12,7 @@ describe('Hospital review before delivery to SouRad (e2e)', () => {
   let recipientCompany: string
   beforeAll(async () => {
     f = await createOperationalDocumentsFixture()
+    f.app.get(ConfigService).set('OHIF_VIEWER_URL', 'http://localhost:8050')
     recipientCompany = responseBody<{ id: string }>(await f.api('post', '/companies').send({ name: 'SouRad destinatária' }).expect(201)).id
     const unit = responseBody<{ id: string }>(await f.api('post', '/hospital-units', recipientCompany).send({ name: 'Unidade do hospital na SouRad' }).expect(201)).id
     await f.api('post', '/hospital/referral-routes').send({ unitId: f.unit, recipientCompanyId: recipientCompany, recipientUnitId: unit }).expect(201)
@@ -130,6 +132,9 @@ describe('Hospital review before delivery to SouRad (e2e)', () => {
     const first = responseBody<Array<{ id: string; studyUid: string; version: number; fields: Record<string, unknown>; status: string; receipt: { expected: number; validated: number } }>>(await f.api('get', '/hospital/intakes').expect(200)).find(r => r.studyUid === study)!
     expect(first.status).toBe('RECEIVING')
     expect(first.receipt).toMatchObject({ expected: 2, validated: 1 })
+    const progress = '/hospital/intakes/deliveries/' + f.unit + '/' + deliveryId
+    expect(responseBody(await f.api('get', progress).expect(200))).toMatchObject({ expected: 2, validated: 1, failed: 0, intakeIds: [first.id] })
+    expect(responseBody(await f.api('get', '/hospital/intakes/deliveries/' + f.secondUnit + '/' + deliveryId).expect(200))).toMatchObject({ expected: 0, intakeIds: [] })
     await f.api('get', `/hospital/intakes/${first.id}`).expect(409)
     await f.api('patch', `/hospital/intakes/${first.id}`).send({ expectedVersion: first.version, fields: {} }).expect(409)
     await f.api('post', `/hospital/intakes/${first.id}/submit`).send({ expectedVersion: first.version, fields: first.fields }).expect(409)
@@ -148,6 +153,7 @@ describe('Hospital review before delivery to SouRad (e2e)', () => {
     await f.app.get(ImageIngestionWorker).runBatch()
     const complete = responseBody<typeof first>(await f.api('get', `/hospital/intakes/${first.id}`).expect(200))
     expect(complete.status).toBe('DRAFT')
+    expect(responseBody(await f.api('get', progress).expect(200))).toMatchObject({ expected: 2, validated: 2, failed: 0, intakeIds: [first.id] })
     await f.api('post', `/hospital/intakes/${first.id}/submit`).send({ expectedVersion: first.version, fields: complete.fields }).expect(409)
     await f.api('post', `/hospital/intakes/${first.id}/submit`).send({ expectedVersion: complete.version, fields: complete.fields }).expect(201)
   })

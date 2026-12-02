@@ -18,10 +18,32 @@ export interface HospitalReceipt {
   failed: number
 }
 const accepted = new Set(['AWAITING_REVIEW', 'FORWARDED', 'PUBLISHED'])
+const unsuccessful = new Set(['REJECTED', 'QUARANTINED', 'CANCELLED', 'EXPIRED'])
+
+function deliveryCounts(files: Pick<ReceiptFile, 'item' | 'status' | 'total'>[]) {
+  const good = new Set<string>(), pending = new Set<string>(), bad = new Set<string>()
+  let expected = 0
+  for (const file of files) {
+    expected = Math.max(expected, file.total ?? 0)
+    if (!file.item) continue
+    const group = accepted.has(file.status) ? good : unsuccessful.has(file.status) ? bad : pending
+    group.add(file.item)
+  }
+  return { expected, validated: good.size, failed: [...bad].filter(id => !good.has(id) && !pending.has(id)).length }
+}
 
 @Injectable()
 export class HospitalReceiptService {
   constructor(private readonly db: DataSource) {}
+  async manualDelivery(companyId: string, unitId: string, userId: string, deliveryId: string) {
+    const files = await this.db.query<Pick<ReceiptFile, 'item' | 'status' | 'total' | 'intake'>[]>(
+      `SELECT payload->>'deliveryFileId' AS item, (payload->>'deliveryTotal')::int AS total, status, intake_id AS intake
+       FROM upload_sessions WHERE company_id=$1 AND unit_id=$2 AND context->>'userId'=$3
+       AND payload->>'deliveryId'=$4 AND payload->>'hospitalIntake'='true' AND kind='DICOM'`,
+      [companyId, unitId, userId, deliveryId],
+    )
+    return { ...deliveryCounts(files), intakeIds: [...new Set(files.flatMap(file => file.intake && accepted.has(file.status) ? [file.intake] : []))] }
+  }
   async states(rows: HospitalIntakeEntity[], manager: EntityManager = this.db.manager) {
     const result = new Map<string, HospitalReceipt>()
     if (!rows.length) return result
@@ -60,21 +82,11 @@ export class HospitalReceiptService {
         receiving = false
       for (const batchId of batchIds) {
         const batch = files.filter((f) => f.unit === row.unitId && f.delivery === batchId)
-        const total = Math.max(0, ...batch.map((f) => f.total ?? 0))
-        const good = new Set(batch.filter((f) => accepted.has(f.status)).map((f) => f.item))
-        const bad = new Set(
-          batch
-            .filter(
-              (f) =>
-                ['REJECTED', 'QUARANTINED', 'CANCELLED', 'EXPIRED'].includes(f.status) &&
-                !good.has(f.item),
-            )
-            .map((f) => f.item),
-        )
-        expected += total
-        validated += good.size
-        failed += bad.size
-        receiving ||= total === 0 || good.size !== total
+        const counts = deliveryCounts(batch)
+        expected += counts.expected
+        validated += counts.validated
+        failed += counts.failed
+        receiving ||= counts.expected === 0 || counts.validated !== counts.expected
       }
       receiving ||= legacyPending.some((p) => p.unit === row.unitId)
       // A folder source must also finish files still being copied/discovered
