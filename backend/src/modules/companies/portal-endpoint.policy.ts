@@ -12,7 +12,7 @@ const endpointPortals = (controller: string, method: string): readonly PortalKin
   if (controller === 'HospitalUnitsController' && method === 'list') return portalKinds
   if (controller === 'PhysiciansController' && method === 'listSpecialties') return portalKinds
   if (controller === 'PhysicianQualificationsController' && method === 'eligible') return ['sourad']
-  if (controller === 'HospitalIntakesController' || controller === 'HospitalResultsController') return ['hospital']
+  if (['HospitalIntakesController', 'HospitalReviewAttachmentsController', 'HospitalResultsController'].includes(controller)) return ['hospital']
   if (controller === 'HospitalReferralRoutesController') return method === 'list' ? ['hospital'] : ['configuracoes']
   if (controller === 'ReportLifecycleController') {
     if (['historyForVersion', 'version', 'activity'].includes(method)) return portalKinds

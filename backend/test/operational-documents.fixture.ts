@@ -130,7 +130,7 @@ export const createOperationalDocumentsFixture = async (providers: {objects?:R2O
     .expect(200)
   const token = responseBody<{ accessToken: string }>(exchange).accessToken
   const api = (
-    method: 'get' | 'post' | 'put' | 'patch',
+    method: 'get' | 'post' | 'put' | 'patch' | 'delete',
     path: string,
     companyId = initialCompanyId,
   ) =>

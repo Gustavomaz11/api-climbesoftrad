@@ -28,7 +28,7 @@ export class AttachmentRevalidationService {
     let status: ExamAttachmentEntity['validationStatus'] = 'APPROVED',
       reason: string | null = null
     try {
-      await this.validation.stored({ ...attachment.object, kind: 'ATTACHMENT' })
+      await this.validation.stored({ ...attachment.object, kind: attachment.category === 'HOSPITAL' ? 'HOSPITAL_ATTACHMENT' : 'ATTACHMENT' })
     } catch (error) {
       status = error instanceof InvalidUploadedFile ? 'REJECTED' : 'QUARANTINED'
       reason =

@@ -60,6 +60,7 @@ export class FileValidationService {
       await pipeline(stream, checker, createWriteStream(path, { flags: 'wx' }))
       if (size !== input.sizeBytes || hash.digest('hex') !== input.sha256)
         throw new InvalidUploadedFile('Integridade ou tamanho divergente.')
+      if (input.kind === 'HOSPITAL_ATTACHMENT') return null
       try {
         if (input.kind === 'DICOM') {
           const tags = await inspectDicom(path)

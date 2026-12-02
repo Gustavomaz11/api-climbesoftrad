@@ -15,6 +15,7 @@ interface StoredObjectInput {
   body: Buffer | string
   contentType: string
   cacheControl: string
+  contentDisposition?: string
   metadata?: Record<string, string>
 }
 
@@ -44,6 +45,7 @@ export class R2ObjectStorage {
         Body: input.body,
         ContentType: input.contentType,
         CacheControl: input.cacheControl,
+        ContentDisposition: input.contentDisposition,
         Metadata: input.metadata,
       }),
     )

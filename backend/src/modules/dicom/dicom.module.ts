@@ -1,5 +1,8 @@
 import { Module } from '@nestjs/common'
 import { HospitalReceiptService } from './hospital-receipt.service'
+import { HospitalIntakeAccessService } from './hospital-intake-access.service'
+import { HospitalReviewAttachmentsService } from './hospital-review-attachments.service'
+import { HospitalReviewAttachmentsController } from './hospital-review-attachments.controller'
 import { HospitalDicomAccessService } from './hospital-dicom-access.service'
 import { HospitalDicomViewerService } from './hospital-dicom-viewer.service'
 import { HospitalReferralRoutesService } from './hospital-referral-routes.service'
@@ -40,6 +43,7 @@ import { DicomInstanceRegistrationService } from './dicom-instance-registration.
     TypeOrmModule.forFeature([AuthSessionEntity]),
   ],
   providers: [
+    HospitalIntakeAccessService, HospitalReviewAttachmentsService,
     HospitalReceiptService,
     HospitalDicomAccessService,
     HospitalDicomViewerService,
@@ -60,7 +64,7 @@ import { DicomInstanceRegistrationService } from './dicom-instance-registration.
     DicomwebProxyService,
     DicomDownloadService,
   ],
-  controllers: [DicomAgentController, DicomController, DicomViewerController, HospitalIntakesController, HospitalReferralRoutesController],
+  controllers: [DicomAgentController, DicomController, DicomViewerController, HospitalIntakesController, HospitalReviewAttachmentsController, HospitalReferralRoutesController],
   exports: [DicomStudiesService, OrthancArchiveService, DicomViewerGrantsService],
 })
 export class DicomModule {}

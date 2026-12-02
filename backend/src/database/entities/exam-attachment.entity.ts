@@ -18,7 +18,7 @@ export class ExamAttachmentEntity {
   @Column({ name: 'company_id', type: 'uuid' }) companyId: string
   @Column({ name: 'exam_id', type: 'uuid' }) examId: string
   @Column({ name: 'object_id', type: 'uuid' }) objectId: string
-  @Column({ type: 'varchar', length: 20 }) category: ExamAttachmentCategory
+  @Column({ type: 'varchar', length: 20 }) category: ExamAttachmentCategory | 'HOSPITAL'
   @Column({ type: 'integer', default: 1 }) version: number
   @Column({ name: 'replaces_id', type: 'uuid', nullable: true }) replacesId: string | null
   @Column({ name: 'superseded_at', type: 'timestamptz', nullable: true }) supersededAt: Date | null

@@ -157,4 +157,55 @@ describe('Hospital review before delivery to SouRad (e2e)', () => {
     await f.api('post', `/hospital/intakes/${first.id}/submit`).send({ expectedVersion: first.version, fields: complete.fields }).expect(409)
     await f.api('post', `/hospital/intakes/${first.id}/submit`).send({ expectedVersion: complete.version, fields: complete.fields }).expect(201)
   })
+
+  it('keeps arbitrary attachments private until confirmation, accepts exactly 10 MB and links them to the recipient exam once', async () => {
+    const study = '1.2.826.0.1.3680043.10.705.1'
+    await stage(syntheticDicom({ study, series: study + '.1', instance: study + '.1.1' }))
+    const intake = responseBody<Array<{ id: string; studyUid: string; version: number; fields: Record<string, unknown> }>>(
+      await f.api('get', '/hospital/intakes').expect(200)).find(row => row.studyUid === study)!
+    const path = '/hospital/intakes/' + intake.id
+    const route = path + '/attachments'
+    const limit = 10 * 1024 * 1024
+    const upload = (name: string, bytes: Buffer, version: number) =>
+      f.api('post', route).set('X-Portal-Kind', 'hospital').field('expectedVersion', String(version)).field('name', name).attach('file', bytes, 'attachment')
+    type State = { version: number; attachments: { id: string; name: string; sizeBytes: number; sent: boolean }[] }
+    await f.api('post', route).set('X-Portal-Kind', 'sourad').field('expectedVersion', String(intake.version)).attach('file', Buffer.from('test'), 'a.bin').expect(403)
+    await f.api('post', route).set('X-Portal-Kind', 'hospital').field('expectedVersion', String(intake.version)).expect(400)
+    await upload('large.bin', Buffer.alloc(limit + 1), intake.version).expect(413)
+    const bytes = Buffer.alloc(limit, 0xa5)
+    const added = responseBody<State>(await upload('evolução.xyz', bytes, intake.version).expect(201))
+    const [file] = added.attachments
+    expect(file).toMatchObject({ name: 'evolução.xyz', sizeBytes: limit, sent: false })
+    expect(f.storage.put).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+      contentType: 'application/octet-stream', contentDisposition: expect.stringContaining('attachment;'),
+    }))
+    await upload('stale', Buffer.from('abc'), intake.version).expect(409)
+    const extra = responseBody<State>(await upload('sem-extensao', Buffer.alloc(0), added.version).expect(201))
+    const empty = extra.attachments.find(item => item.name === 'sem-extensao')!
+    expect(empty.sizeBytes).toBe(0)
+    await f.api('delete', route + '/' + empty.id + '?expectedVersion=' + extra.version).set('X-Unit-Id', f.secondUnit).expect(404)
+    const removed = responseBody<State>(await f.api('delete', route + '/' + empty.id + '?expectedVersion=' + extra.version).expect(200))
+    expect(removed.attachments).toEqual([file])
+    const access = route + '/' + file!.id + '/access'
+    await f.api('get', path).expect(200).expect(res => expect(res.body.attachments).toEqual([file]))
+    await f.api('get', access, recipientCompany).expect(404)
+    await f.api('get', access).expect(200)
+    const objectKey = f.storage.signedGetUrl.mock.lastCall![0]
+    const savedBytes = f.stored.get(objectKey)!
+    expect(savedBytes.body.equals(bytes)).toBe(true)
+    const confirmation = { expectedVersion: removed.version, fields: { ...intake.fields, country: 'Brasil', priority: 'ROTINA', performedAt: '2026-11-10T10:00:00-03:00' } }
+    f.stored.delete(objectKey)
+    await f.api('post', path + '/submit').send(confirmation).expect(409)
+    await f.api('get', path).expect(200).expect(res => expect(res.body.status).toBe('DRAFT'))
+    f.stored.set(objectKey, savedBytes)
+    const { examId } = responseBody<{ examId: string }>(await f.api('post', path + '/submit').send(confirmation).expect(201))
+    await f.api('post', path + '/submit').send(confirmation).expect(201)
+    const documents = '/exams/' + examId + '/attachments'
+    const published = responseBody<Array<{ id: string; category: string; name: string }>>(await f.api('get', documents, recipientCompany).expect(200))
+    expect(published).toHaveLength(1)
+    expect(published[0]).toMatchObject({ category: 'HOSPITAL', name: file!.name })
+    await f.api('get', documents + '/' + published[0]!.id + '/access', recipientCompany).expect(200)
+    await f.api('get', path).expect(200).expect(res => expect(res.body.attachments[0].sent).toBe(true))
+    await upload('late', Buffer.from('abc'), removed.version).expect(409)
+  }, 60000)
 })

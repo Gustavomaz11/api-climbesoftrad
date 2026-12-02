@@ -1,5 +1,5 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common'
-import { DataSource, In, type EntityManager } from 'typeorm'
+import { ConflictException, Injectable } from '@nestjs/common'
+import { DataSource, In } from 'typeorm'
 import { HospitalIntakeEntity } from '../../database/entities/hospital-intake.entity'
 import { UploadSessionEntity } from '../../database/entities/upload-session.entity'
 import { DicomStudyEntity } from '../../database/entities/dicom-study.entity'
@@ -8,16 +8,17 @@ import { OperationalAuditService } from '../companies/operational-audit.service'
 import type { CompanyAccessContext } from '../companies/company-context.contracts'
 import { HospitalReferralPublisher } from './hospital-referral-publisher.service'
 import { HospitalReferralRoutesService } from './hospital-referral-routes.service'
-import { stableStudyIdentity } from './dicom-metadata.policy'
+import { HospitalIntakeAccessService, assertHospitalDraft } from './hospital-intake-access.service'
+import { HospitalReviewAttachmentsService } from './hospital-review-attachments.service'
 import type { SaveHospitalIntakeDto, SubmitHospitalIntakeDto } from './hospital-intake.dto'
 import { HospitalReceiptService } from './hospital-receipt.service'
-import { receiptLock } from '../document-uploads/hospital-delivery.policy'
 
 @Injectable()
 export class HospitalIntakesService {
   constructor(private readonly database: DataSource, private readonly scope: CompanyScopeService,
     private readonly publisher: HospitalReferralPublisher, private readonly audit: OperationalAuditService,
-    private readonly routes: HospitalReferralRoutesService, private readonly receipt: HospitalReceiptService) {}
+    private readonly routes: HospitalReferralRoutesService, private readonly receipt: HospitalReceiptService,
+    private readonly access: HospitalIntakeAccessService, private readonly attachments: HospitalReviewAttachmentsService) {}
 
   async manualDelivery(unitId: string, deliveryId: string, context: CompanyAccessContext) {
     await this.scope.requireUnit(unitId, context)
@@ -39,16 +40,17 @@ export class HospitalIntakesService {
       files: [], fileCount: counts.find(count => count.id === row.id)?.count ?? 0 }))
   }
   async get(id: string, context: CompanyAccessContext) {
-    const row = await this.require(id, context, this.database.manager)
+    const row = await this.access.require(id, context)
     await this.receipt.assertReady(row)
     const destinations = await this.routes.destinations(context)
-    return { ...await this.present(row), destination: destinations.find(destination => destination.unitId === row.unitId) ?? null }
+    return { ...await this.present(row), attachments: await this.attachments.list(row.id),
+      destination: destinations.find(destination => destination.unitId === row.unitId) ?? null }
   }
   async save(id: string, dto: SaveHospitalIntakeDto, context: CompanyAccessContext) {
     return this.database.transaction(async manager => {
-      const row = await this.lock(id, context, manager)
+      const row = await this.access.lock(id, context, manager)
       await this.receipt.assertReady(row, manager)
-      this.assertDraft(row, dto.expectedVersion)
+      assertHospitalDraft(row, dto.expectedVersion)
       if (row.examId) throw new ConflictException('O estudo já foi enviado. Correções cadastrais devem ser feitas pela equipe SouRad.')
       row.fields = { ...row.fields, ...dto.fields }
       row.version++
@@ -58,10 +60,10 @@ export class HospitalIntakesService {
   }
   async submit(id: string, dto: SubmitHospitalIntakeDto, context: CompanyAccessContext) {
     return this.database.transaction(async manager => {
-      const row = await this.lock(id, context, manager)
+      const row = await this.access.lock(id, context, manager)
       if (row.status === 'SUBMITTED') return { id: row.id, examId: row.examId, status: row.status }
       await this.receipt.assertReady(row, manager)
-      this.assertDraft(row, dto.expectedVersion)
+      assertHospitalDraft(row, dto.expectedVersion)
       if (row.examId && JSON.stringify(Object.entries(row.submittedFields ?? {}).sort()) !== JSON.stringify(Object.entries(dto.fields).sort()))
         throw new ConflictException('O estudo já foi enviado. Preserve os dados conferidos ao enviar imagens complementares; correções devem ser feitas na SouRad.')
       if (!(await this.scope.requireUnit(row.unitId, context)).active) throw new ConflictException('Unidade inativa.')
@@ -73,6 +75,7 @@ export class HospitalIntakesService {
       for (const upload of uploads) {
         row.examId = await this.publisher.publish(upload, row, route, dto.fields, context, manager)
       }
+      await this.attachments.publish(row, row.examId!, route, context, manager)
       // Completion means the hospital explicitly finished this delivery; later arrivals reopen it.
       await manager.getRepository(DicomStudyEntity).update({ companyId: route.recipientCompanyId, unitId: route.recipientUnitId, studyUid: row.studyUid },
         { completedAt: new Date(), completionReason: 'Envio confirmado pelo hospital' })
@@ -87,21 +90,6 @@ export class HospitalIntakesService {
         resourceId: row.id, unitId: row.unitId, metadata: { examId: row.examId, instances: uploads.length, recipientCompanyId: route.recipientCompanyId, recipientUnitId: route.recipientUnitId } }, manager)
       return { id: row.id, examId: row.examId, status: row.status }
     })
-  }
-  private assertDraft(row: HospitalIntakeEntity, version: number) {
-    if (row.status !== 'DRAFT' || row.version !== version) throw new ConflictException('O estudo foi atualizado. Reabra a conferência para revisar os dados e as novas imagens.')
-  }
-  private async require(id: string, context: CompanyAccessContext, manager: EntityManager) {
-    const row = await manager.getRepository(HospitalIntakeEntity).findOneBy({ id, companyId: context.companyId })
-    if (!row) throw new NotFoundException('Estudo hospitalar não encontrado.')
-    await this.scope.requireUnit(row.unitId, context)
-    return row
-  }
-  private async lock(id: string, context: CompanyAccessContext, manager: EntityManager) {
-    const row = await this.require(id, context, manager)
-    await manager.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [stableStudyIdentity(row.companyId, row.unitId, row.studyUid)])
-    await manager.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [receiptLock(row.companyId, row.unitId)])
-    return manager.getRepository(HospitalIntakeEntity).findOneOrFail({ where: { id: row.id }, lock: { mode: 'pessimistic_write' } })
   }
   private async present(row: HospitalIntakeEntity) {
     const repository = this.database.getRepository(UploadSessionEntity)
