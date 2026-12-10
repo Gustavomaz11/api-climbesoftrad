@@ -50,6 +50,7 @@ export const spoolZipDicoms = async (config, queue, path, fingerprint, processin
     if (fileFingerprint(await lstat(path)) !== fingerprint) throw new Error('FILE_CHANGED_DURING_COPY')
     // No member enters the delivery queue until the entire archive has passed validation.
     for (const job of jobs) {
+      if (config.desktop && queue.alreadyDelivered(job.sha256)) continue
       const destination = join(config.dataDirectory, job.sha256 + '.dcm')
       await rename(job.path, destination)
       job.path = destination

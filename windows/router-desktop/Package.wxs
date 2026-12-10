@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="ClimbeSoftRad Envio DICOM" Manufacturer="ClimbeSoftRad" Version="1.0.2"
+           Language="1046" Codepage="1252" UpgradeCode="CC3B523E-E86B-46DE-BC3C-9125744B788C">
+    <Package InstallerVersion="500" InstallScope="perUser" InstallPrivileges="limited" Compressed="yes"/>
+    <MajorUpgrade DowngradeErrorMessage="Uma versão mais recente já está instalada."/>
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high"/>
+    <Property Id="ARPNOMODIFY" Value="1"/>
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="VendorDirectory" Name="ClimbeSoftRad">
+          <Directory Id="INSTALLDIR" Name="AplicativoEnvioDicom">
+            <Component Id="Desktop" Guid="34CDF82D-82E3-4CA1-A5A7-F289D4412B72" Win64="yes">
+              <File Id="DesktopExe" Source="$(var.DesktopExe)" Name="ClimbeSoftRadEnvio.exe"/>
+              <File Id="DesktopConfig" Source="$(var.AppConfig)" Name="ClimbeSoftRadEnvio.exe.config"/>
+              <Shortcut Id="OpenDesktop" Directory="ProgramMenuFolder" Name="ClimbeSoftRad Envio DICOM"
+                        Target="[#DesktopExe]" WorkingDirectory="INSTALLDIR"/>
+              <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="ClimbeSoftRadEnvioDICOM"
+                             Type="string" Value="&quot;[#DesktopExe]&quot; --bandeja" KeyPath="yes"/>
+              <RemoveFolder Id="RemoveProgramDir" On="uninstall"/>
+            </Component>
+          </Directory>
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder"/>
+    </Directory>
+    <Feature Id="Envio" Title="Monitor de pasta DICOM" Level="1">
+      <ComponentRef Id="Desktop"/>
+      <ComponentGroupRef Id="AgentPayload"/>
+    </Feature>
+    <CustomAction Id="OpenSetup" FileKey="DesktopExe" ExeCommand="" Execute="immediate" Return="asyncNoWait" Impersonate="yes"/>
+    <InstallExecuteSequence>
+      <Custom Action="OpenSetup" After="InstallFinalize">NOT Installed AND NOT REMOVE AND UILevel &gt;= 4</Custom>
+    </InstallExecuteSequence>
+  </Product>
+</Wix>

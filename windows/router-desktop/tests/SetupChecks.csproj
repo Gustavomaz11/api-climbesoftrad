@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <UseWindowsForms>true</UseWindowsForms>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\Binding.cs;..\ManagementApi.cs;..\SetupForm.cs;..\..\shared\RouterFiles.cs"/>
+    <Reference Include="System.Configuration"/>
+    <Reference Include="System.Net.Http"/>
+    <Reference Include="System.Security"/>
+    <Reference Include="System.Web.Extensions"/>
+  </ItemGroup>
+</Project>

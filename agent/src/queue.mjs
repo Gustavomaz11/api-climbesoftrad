@@ -43,10 +43,11 @@ export class PersistentQueue {
     }catch(error){this.db.exec('ROLLBACK');throw error}
   }
   get(id){return this.db.prepare('SELECT * FROM jobs WHERE id=?').get(id)}
-  next(excluded=[]){
-    return this.db.prepare(`SELECT * FROM jobs WHERE state NOT IN ('DELIVERED','FAILED') AND next_attempt_at<=?
+  next(excluded=[],checkCloud=false){
+    const cloud=checkCloud?" OR (state='FAILED' AND upload_id IS NOT NULL AND (error_code='CLOUD_REVIEW_REQUIRED' OR error_code GLOB 'CLOUD_QUARANTINED*'))":""
+    return this.db.prepare(`SELECT * FROM jobs WHERE (state NOT IN ('DELIVERED','FAILED')${cloud}) AND next_attempt_at<=?
       ${excluded.length?'AND id NOT IN ('+excluded.map(()=>'?').join(',')+')':''}
-      ORDER BY CASE WHEN state IN ('PENDING','UPLOADING') THEN 0 ELSE 1 END,rowid LIMIT 1`).get(Date.now(),...excluded)
+      ORDER BY CASE WHEN state IN ('PENDING','UPLOADING') THEN 0 WHEN state='FAILED' THEN 2 ELSE 1 END,rowid LIMIT 1`).get(Date.now(),...excluded)
   }
   prepareDeliveries(){
     this.db.exec('BEGIN IMMEDIATE')
@@ -67,9 +68,26 @@ export class PersistentQueue {
   }
   failed(job,maxAttempts,code){
     const attempts=job.attempts+1
+    if(job.state==='FAILED' || job.state==='CLOUD_PROCESSING'){
+      this.update(job.id,{attempts,next_attempt_at:Date.now()+retryDelay(attempts)})
+      return
+    }
     this.update(job.id,{attempts,state:attempts>=maxAttempts?'FAILED':job.upload_id?'VALIDATING':'PENDING',error_code:code,next_attempt_at:Date.now()+retryDelay(attempts)})
   }
-  retryFailed(){this.db.exec("UPDATE jobs SET state=CASE WHEN upload_id IS NULL THEN 'PENDING' ELSE 'VALIDATING' END,attempts=0,next_attempt_at=0,error_code=NULL WHERE state='FAILED'")}
+  retryFailed(desktop=false){
+    const keep=desktop?" AND (error_code IS NULL OR error_code NOT GLOB 'CLOUD_*')":""
+    this.db.exec("UPDATE jobs SET state=CASE WHEN upload_id IS NULL THEN 'PENDING' ELSE 'VALIDATING' END,attempts=0,next_attempt_at=0,error_code=NULL WHERE state='FAILED'"+keep)
+    if(desktop)this.db.exec("UPDATE jobs SET next_attempt_at=0 WHERE state='FAILED' AND (error_code='CLOUD_REVIEW_REQUIRED' OR error_code GLOB 'CLOUD_QUARANTINED*')")
+  }
+  desktopFailures(){
+    const failureGroups=this.db.prepare("SELECT error_code AS code,COUNT(*) AS total FROM jobs WHERE state='FAILED' GROUP BY error_code ORDER BY total DESC,error_code").all()
+    const reprocessIds=this.db.prepare(`SELECT upload_id FROM jobs WHERE state='FAILED' AND upload_id IS NOT NULL AND
+      error_code IN ('CLOUD_QUARANTINED_VALIDATION','CLOUD_QUARANTINED_INTAKE') ORDER BY rowid LIMIT 50`).all().map(row=>row.upload_id)
+    return {failureGroups,reprocessIds}
+  }
   diagnostics(){return this.db.prepare("SELECT SUM(state NOT IN ('DELIVERED','FAILED')) AS pending,SUM(state='FAILED') AS failed FROM jobs").get()}
+  deliveredCount(){return this.db.prepare("SELECT count(*) AS n FROM jobs WHERE state='DELIVERED'").get().n}
+  deliveredCopies(){return this.db.prepare("SELECT id,path,sha256 FROM jobs WHERE state='DELIVERED' AND path IS NOT NULL LIMIT 500").all()}
+  alreadyDelivered(sha256){return Boolean(this.db.prepare("SELECT 1 FROM jobs WHERE orthanc_id=? AND state='DELIVERED'").get('folder:'+sha256))}
   close(){this.db.close()}
 }

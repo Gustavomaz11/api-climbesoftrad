@@ -34,11 +34,11 @@ namespace ClimbeSoftRad.Review {
     }
     private void Save(string file) {
       Directory.CreateDirectory(Path.GetDirectoryName(file));
-      LocalQueue.Atomic(file,ProtectedData.Protect(Encoding.UTF8.GetBytes(LocalQueue.Json.Serialize(this)),null,DataProtectionScope.CurrentUser));
+      RouterFiles.Atomic(file,ProtectedData.Protect(Encoding.UTF8.GetBytes(LocalQueue.Json.Serialize(this)),null,DataProtectionScope.CurrentUser));
     }
     internal static async Task<ReviewDevice> Enroll(Envelope profile,string folder) {
       var unit=Preview(profile);
-      folder=LocalQueue.CheckFolder(folder, Path.GetDirectoryName(Home));
+      folder=RouterFiles.CheckFolder(folder, Path.GetDirectoryName(Home));
       Directory.CreateDirectory(Home);
       foreach(var file in Directory.GetDirectories(Home)) {
         var path=Path.Combine(file,"vinculo.dat");
@@ -64,7 +64,7 @@ namespace ClimbeSoftRad.Review {
         device.unitName=result.unitName;
       }
       device.folder=folder; device.Save(binding);
-      LocalQueue.Atomic(Path.Combine(Home,"unidade.txt"),Encoding.UTF8.GetBytes(device.unitId));
+      RouterFiles.Atomic(Path.Combine(Home,"unidade.txt"),Encoding.UTF8.GetBytes(device.unitId));
       if(File.Exists(pending)) File.Delete(pending);
       return device;
     }

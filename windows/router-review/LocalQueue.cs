@@ -37,32 +37,13 @@ namespace ClimbeSoftRad.Review {
       Data = File.Exists(index) ? Json.Deserialize<Catalog>(File.ReadAllText(index, Encoding.UTF8)) : new Catalog();
       if (Data == null || Data.entries == null || Data.seen == null) throw new InvalidDataException("Não foi possível ler a fila local.");
     }
-    internal static void Atomic(string path, byte[] data) {
-      string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-      try {
-        using (var file = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
-          file.Write(data, 0, data.Length); file.Flush(true);
-        }
-        if (File.Exists(path)) File.Replace(temp, path, null); else File.Move(temp, path);
-      } finally { if (File.Exists(temp)) File.Delete(temp); }
-    }
-    private void Save() { Atomic(index, Encoding.UTF8.GetBytes(Json.Serialize(Data))); }
+    private void Save() { RouterFiles.Atomic(index, Encoding.UTF8.GetBytes(Json.Serialize(Data))); }
     internal static bool IsDicom(Stream file) {
       byte[] h = new byte[132]; int n=0, read;
       while (n < h.Length && (read=file.Read(h,n,h.Length-n))>0) n+=read;
       return n==132 && h[128]==68 && h[129]==73 && h[130]==67 && h[131]==77;
     }
     private static bool Link(string path) { return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0; }
-    internal static string CheckFolder(string path, string appRoot) {
-      if (String.IsNullOrWhiteSpace(path) || !Path.IsPathRooted(path) || !Directory.Exists(path)) throw new IOException("Selecione uma pasta existente.");
-      var dir = new DirectoryInfo(path);
-      if (dir.Parent == null) throw new IOException("Selecione uma pasta de exames, dentro da unidade de disco.");
-      string folder = dir.FullName.TrimEnd('\\') + "\\", app = Path.GetFullPath(appRoot).TrimEnd('\\') + "\\";
-      if (folder.StartsWith(app,StringComparison.OrdinalIgnoreCase) || app.StartsWith(folder,StringComparison.OrdinalIgnoreCase))
-        throw new IOException("Escolha uma pasta fora da área interna do Router.");
-      for (var p=dir; p!=null; p=p.Parent) if (Link(p.FullName)) throw new IOException("Selecione diretamente a pasta de exames, sem atalhos de diretório.");
-      return dir.FullName;
-    }
     private string Blob(Entry entry) {
       if (entry.hash == null || entry.hash.Length!=64 || entry.hash.Any(c=>!(c>='0' && c<='9' || c>='a' && c<='f'))) throw new InvalidDataException("Registro da fila inválido.");
       return Path.Combine(store,entry.hash + ".dados");
@@ -106,7 +87,7 @@ namespace ClimbeSoftRad.Review {
     }
     internal void Scan(string folder, string appRoot) {
       Warning=null;
-      var root=CheckFolder(folder,appRoot);
+      var root=RouterFiles.CheckFolder(folder,appRoot);
       var dirs=new Stack<string>(); dirs.Push(root);
       var known=new HashSet<string>(Data.entries.Select(e=>e.hash));
       bool changed=false; int failed=0;

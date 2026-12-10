@@ -2,6 +2,7 @@
   <PropertyGroup><TargetFramework>net48</TargetFramework><OutputType>Exe</OutputType></PropertyGroup>
   <ItemGroup>
     <Compile Include="..\LocalQueue.cs" Link="LocalQueue.cs" />
+    <Compile Include="..\..\shared\RouterFiles.cs" Link="RouterFiles.cs" />
     <Reference Include="System.Web.Extensions" />
     <Reference Include="System.IO.Compression" />
   </ItemGroup>
