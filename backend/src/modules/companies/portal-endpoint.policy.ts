@@ -29,6 +29,7 @@ const endpointPortals = (controller: string, method: string): readonly PortalKin
     return ['sourad']
   }
   if (controller === 'DicomController') return ['images', 'complete', 'retryArchive'].includes(method) ? ['sourad'] : ['configuracoes']
+  if (controller === 'ExamModalitiesController') return method === 'list' ? portalKinds : ['configuracoes']
   if (controller === 'ExamCatalogController') {
     if (['list', 'resolve'].includes(method)) return portalKinds
     return ['pending', 'classify'].includes(method) ? ['sourad'] : ['configuracoes']

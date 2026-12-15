@@ -23,9 +23,27 @@ describe('Explicit access to the three portals', () => {
   }, 30000)
   afterAll(async () => { await f?.app.close() })
 
+  it('lets the platform admin manage modalities in Gestão and keeps the other portals read-only', async () => {
+    const path = '/exam-modalities'
+    const modality = { code: 'TEST', name: 'Modalidade de teste', active: true }
+    const list = await f.api('get', path).set('X-Portal-Kind', 'configuracoes').expect(200)
+    expect(list.body).toContainEqual(expect.objectContaining({ code: 'CT' }))
+    await f.api('post', path).set('X-Portal-Kind', 'configuracoes').send(modality).expect(201)
+    await f.api('put', path + '/TEST').set('X-Portal-Kind', 'configuracoes').send({ ...modality, active: false }).expect(200)
+
+    for (const portal of ['hospital', 'sourad']) {
+      await f.api('get', path).set('X-Portal-Kind', portal).expect(200)
+      await f.api('post', path).set('X-Portal-Kind', portal).send({ ...modality, code: 'OTHER' }).expect(403)
+      await f.api('put', path + '/TEST').set('X-Portal-Kind', portal).send(modality).expect(403)
+    }
+  })
+
   it('blocks hospital and management even with broad role permissions and an omitted or forged portal header', async () => {
     const { api } = await account('reporting-only@portals.example.test', ['sourad'])
     await api('get', '/exams').set('X-Portal-Kind', 'sourad').expect(200)
+    await api('get', '/exam-modalities').set('X-Portal-Kind', 'sourad').expect(200)
+    await api('post', '/exam-modalities').send({ code: 'OTHER', name: 'Sem autorização', active: true }).expect(403)
+    await api('get', '/exam-modalities').set('X-Portal-Kind', 'configuracoes').expect(403)
     for (const header of [null, 'sourad', 'configuracoes', 'hospital']) {
       for (const path of ['/company-memberships', '/hospital/intakes']) {
         const operation = api('get', path)
