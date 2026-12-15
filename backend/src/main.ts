@@ -6,7 +6,7 @@ import cookieParser from 'cookie-parser'
 import express, { type Express, type NextFunction, type Request, type Response } from 'express'
 import helmet from 'helmet'
 import { AppModule } from './app.module'
-import { parseAllowedOrigins } from './config/environment'
+import { configureBrowserCors } from './config/browser-cors'
 import { createServer } from 'node:https'
 import { readFileSync } from 'node:fs'
 import type { Server } from 'node:http'
@@ -14,9 +14,6 @@ import type { Server } from 'node:http'
 const bootstrap = async () => {
   const app = await NestFactory.create(AppModule, { bodyParser: false })
   const configService = app.get(ConfigService)
-  const allowedOrigins = parseAllowedOrigins(configService.getOrThrow<string>('FRONTEND_ORIGIN'))
-  const viewerUrl = configService.get<string>('OHIF_VIEWER_URL')
-  const allowedBrowserOrigins = new Set([...allowedOrigins, ...(viewerUrl ? [new URL(viewerUrl).origin] : [])])
 
   const expressApplication = app.getHttpAdapter().getInstance() as Express
   const isProduction = configService.getOrThrow<string>('NODE_ENV') === 'production'
@@ -41,45 +38,7 @@ const bootstrap = async () => {
   app.use(express.json({ limit: '32kb' }))
   app.use(express.urlencoded({ extended: false, limit: '32kb' }))
   app.use(cookieParser())
-  app.enableCors({
-    credentials: true,
-    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: [
-      'Accept',
-      'Content-Type',
-      'Authorization',
-      'X-Requested-With',
-      'X-Portal-Kind',
-      'X-Company-Id',
-      'X-Unit-Id',
-        'X-Report-Client-Id',
-    ],
-    exposedHeaders: [
-      'Retry-After',
-      'Retry-After-burst',
-      'Retry-After-sustained',
-      'X-RateLimit-Limit',
-      'X-RateLimit-Limit-burst',
-      'X-RateLimit-Limit-sustained',
-      'X-RateLimit-Remaining',
-      'X-RateLimit-Remaining-burst',
-      'X-RateLimit-Remaining-sustained',
-      'X-RateLimit-Reset',
-      'X-RateLimit-Reset-burst',
-      'X-RateLimit-Reset-sustained',
-    ],
-    origin: (
-      origin: string | undefined,
-      callback: (error: Error | null, allow?: boolean) => void,
-    ) => {
-      if (!origin || allowedBrowserOrigins.has(origin)) {
-        callback(null, true)
-        return
-      }
-
-      callback(new Error('Origin não permitida pelo CORS'), false)
-    },
-  })
+  configureBrowserCors(app)
   app.useGlobalPipes(
     new ValidationPipe({
       whitelist: true,

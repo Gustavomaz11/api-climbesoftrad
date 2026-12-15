@@ -7,6 +7,7 @@ import {
   type ExceptionFilter,
 } from '@nestjs/common'
 import type { Request, Response } from 'express'
+import { CorsOriginDeniedException } from '../../config/browser-cors'
 
 @Catch()
 export class ApiExceptionFilter implements ExceptionFilter {
@@ -20,7 +21,9 @@ export class ApiExceptionFilter implements ExceptionFilter {
     const status =
       exception instanceof HttpException ? exception.getStatus() : HttpStatus.INTERNAL_SERVER_ERROR
 
-    if (!(exception instanceof HttpException)) {
+    if (exception instanceof CorsOriginDeniedException) {
+      this.logger.warn(`CORS recusou ${request.method} ${safePath} (origem ${exception.originForLog})`)
+    } else if (!(exception instanceof HttpException)) {
       this.logger.error(
         `Erro não tratado em ${request.method} ${safePath}`,
         exception instanceof Error ? exception.stack : undefined,

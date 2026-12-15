@@ -1,4 +1,4 @@
-import { ValidationPipe, type INestApplication } from '@nestjs/common'
+import { Logger, ValidationPipe, type INestApplication } from '@nestjs/common'
 import { ConfigService } from '@nestjs/config'
 import { Test } from '@nestjs/testing'
 import cookieParser from 'cookie-parser'
@@ -7,6 +7,7 @@ import type { Server } from 'node:http'
 import request, { type Response } from 'supertest'
 import { DataSource } from 'typeorm'
 import { AppModule } from '../src/app.module'
+import { configureBrowserCors } from '../src/config/browser-cors'
 import { resetCompanyTestDatabase } from './reset-company-test-database'
 import { AdminAccountProvisioner } from '../src/modules/auth/admin-account.provisioner'
 
@@ -66,6 +67,7 @@ describe('Auth API (e2e)', () => {
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile()
     app = moduleRef.createNestApplication()
     app.use(cookieParser())
+    configureBrowserCors(app)
     app.useGlobalPipes(
       new ValidationPipe({
         whitelist: true,
@@ -610,6 +612,63 @@ describe('Auth API (e2e)', () => {
       .set('Cookie', session.cookie)
       .send({ grantType: 'refresh_token', clientId })
       .expect(401)
+  })
+
+  it('permite o preflight do portal para a troca de tokens com credenciais', async () => {
+    const response = await request(server)
+      .options('/api/v1/auth/token')
+      .set('Origin', frontendOrigin)
+      .set('Access-Control-Request-Method', 'POST')
+      .set('Access-Control-Request-Headers', 'content-type,x-portal-kind,x-requested-with')
+      .expect(204)
+      .expect('Access-Control-Allow-Origin', frontendOrigin)
+      .expect('Access-Control-Allow-Credentials', 'true')
+    expect(response.headers['access-control-allow-headers']).toContain('X-Requested-With')
+    expect(response.headers['access-control-allow-headers']).toContain('X-Portal-Kind')
+  })
+
+  it.each(['https://outro-portal.example', 'null'])('recusa a origem %s com 403 antes da autenticação', async origin => {
+    const path = '/api/v1/auth/token'
+    const response = await request(server).post(path)
+      .set('Origin', origin)
+      .set('X-Requested-With', 'XMLHttpRequest')
+      .send({ grantType: 'refresh_token', clientId })
+      .expect(403)
+    expect(response.body).toMatchObject({ statusCode: 403, path, message: 'Origem não autorizada.' })
+    expect(response.headers['access-control-allow-origin']).toBeUndefined()
+    expect(response.headers['set-cookie']).toBeUndefined()
+  })
+
+  it('recusa um preflight de origem não cadastrada sem permitir a requisição', async () => {
+    const response = await request(server).options('/api/v1/auth/token')
+      .set('Origin', 'https://outro-portal.example')
+      .set('Access-Control-Request-Method', 'POST')
+      .expect(403)
+    expect(response.headers['access-control-allow-origin']).toBeUndefined()
+  })
+
+  it('registra a origem bloqueada sem dados da sessão, parâmetros ou stack trace', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {})
+    const error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => {})
+    try {
+      const path = '/api/v1/auth/token'
+      for (const origin of ['https://portal.example', 'null', 'https://portal.example/?private=demo']) {
+        await request(server).post(path + '?private=demo')
+          .set('Origin', origin)
+          .set('Cookie', 'session=demo')
+          .set('Authorization', 'Bearer demo')
+          .send({ clientId })
+          .expect(403)
+      }
+      expect(warn).toHaveBeenCalledWith(`CORS recusou POST ${path} (origem https://portal.example)`)
+      expect(warn).toHaveBeenCalledWith(`CORS recusou POST ${path} (origem null)`)
+      expect(warn).toHaveBeenCalledWith(`CORS recusou POST ${path} (origem [inválida])`)
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('demo')
+      expect(error).not.toHaveBeenCalled()
+    } finally {
+      warn.mockRestore()
+      error.mockRestore()
+    }
   })
 
   it('exige Origin autorizado em operações baseadas em cookie', async () => {
