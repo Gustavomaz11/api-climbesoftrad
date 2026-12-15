@@ -4,6 +4,7 @@ import type { CompanyAccessContext } from '../../modules/companies/company-conte
 export class DicomViewerGrantEntity {
   @PrimaryGeneratedColumn('uuid') id: string
   @Column({ name: 'token_hash', type: 'varchar', length: 64 }) tokenHash: string
+  @Column({ type: 'varchar', length: 8, nullable: true, default: 'VIEWER' }) purpose: 'VIEWER' | 'DOWNLOAD' | null
   @Column({ type: 'jsonb' }) context: CompanyAccessContext
   @Column({ name: 'study_ids', type: 'uuid', array: true }) studyIds: string[]
   @Column({ name: 'intake_id', type: 'uuid', nullable: true }) intakeId: string | null

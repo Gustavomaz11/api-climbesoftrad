@@ -51,10 +51,21 @@ export class R2ObjectStorage {
     )
   }
 
-  signedGetUrl(key: string, expiresIn = 3600): Promise<string> {
+  async readHeader(key: string, bytes: number) {
+    const result = await this.getClient().send(
+      new GetObjectCommand({ Bucket: this.bucket, Key: key, Range: `bytes=0-${bytes - 1}` }),
+    )
+    if (!result.Body) throw new Error('Arquivo sem conteúdo.')
+    return Buffer.from(await result.Body.transformToByteArray())
+  }
+
+  signedGetUrl(key: string, expiresIn = 3600, inlineType?: string): Promise<string> {
     return getSignedUrl(
       this.getClient(),
-      new GetObjectCommand({ Bucket: this.bucket, Key: key }),
+      new GetObjectCommand({
+        Bucket: this.bucket, Key: key,
+        ...(inlineType && { ResponseContentType: inlineType, ResponseContentDisposition: 'inline' }),
+      }),
       { expiresIn },
     )
   }

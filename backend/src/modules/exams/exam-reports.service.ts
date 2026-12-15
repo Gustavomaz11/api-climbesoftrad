@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, Injectable } from '@nestjs/common'
 import { createHash, randomUUID } from 'node:crypto'
 import type { ExamEntity } from '../../database/entities/exam.entity'
+import { assertNotPriorExam } from '../exam-workflow/workflow-mutation-policy'
 import type { CompanyAccessContext } from '../companies/company-context.contracts'
 import { OperationalAuditService } from '../companies/operational-audit.service'
 import { CompanyPresentationService } from '../companies/company-presentation.service'
@@ -46,6 +47,7 @@ export class ExamReportsService {
 
   async get(examId: string, context: CompanyAccessContext) {
     const exam = await this.access.require(examId, context)
+    assertNotPriorExam(exam)
     const session=await this.sessions.current(examId)
     if(session && session.user_id!==context.userId) throw new ConflictException('O laudário está aberto por outro médico. Aguarde ou solicite encerramento à administração.')
     if(context.role==='DOCTOR' && exam.workflowState==='TYPED' && exam.reportingUserId && exam.reportingUserId!==context.userId)

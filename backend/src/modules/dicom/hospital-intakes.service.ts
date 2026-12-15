@@ -1,5 +1,5 @@
 import { ConflictException, Injectable } from '@nestjs/common'
-import { DataSource, In } from 'typeorm'
+import { DataSource } from 'typeorm'
 import { HospitalIntakeEntity } from '../../database/entities/hospital-intake.entity'
 import { UploadSessionEntity } from '../../database/entities/upload-session.entity'
 import { DicomStudyEntity } from '../../database/entities/dicom-study.entity'
@@ -13,6 +13,12 @@ import { HospitalReviewAttachmentsService } from './hospital-review-attachments.
 import type { SaveHospitalIntakeDto, SubmitHospitalIntakeDto } from './hospital-intake.dto'
 import { HospitalReceiptService } from './hospital-receipt.service'
 
+const pendingPriorRequests = `(SELECT count(*)::int FROM hospital_prior_exam_requests p
+  WHERE p.intake_id=intake.id AND NOT EXISTS (
+    SELECT 1 FROM exam_attachments a JOIN stored_objects o ON o.id=a.object_id
+    WHERE a.prior_exam_request_id=p.id AND o.hospital_intake_id=p.intake_id
+      AND a.superseded_at IS NULL AND a.validation_status='APPROVED' AND o.status='STORED'))`
+
 @Injectable()
 export class HospitalIntakesService {
   constructor(private readonly database: DataSource, private readonly scope: CompanyScopeService,
@@ -25,11 +31,21 @@ export class HospitalIntakesService {
     return this.receipt.manualDelivery(context.companyId, unitId, context.userId, deliveryId)
   }
   async list(context: CompanyAccessContext) {
-    const rows = await this.database.getRepository(HospitalIntakeEntity).find({
-      where: { companyId: context.companyId, ...(context.allUnits ? {} : { unitId: In(context.unitIds) }) },
-      order: { updatedAt: 'DESC' }, take: 200,
-    })
+    const query = this.database.getRepository(HospitalIntakeEntity).createQueryBuilder('intake')
+      .leftJoin('hospital_prior_exam_requests', 'request', `request.id = (
+        SELECT r.id FROM hospital_prior_exam_requests r WHERE r.intake_id=intake.id
+        ORDER BY r.requested_at DESC, r.id DESC LIMIT 1)`)
+      .addSelect('request.requested_at', 'prior_requested_at')
+      .addSelect(pendingPriorRequests, 'pending_requests')
+      .where('intake.company_id=:companyId', { companyId: context.companyId })
+      .orderBy('pending_requests', 'DESC')
+      .addOrderBy('GREATEST(intake.updated_at, request.requested_at)', 'DESC')
+      .addOrderBy('intake.id', 'ASC').limit(200)
+    if (!context.allUnits) query.andWhere('intake.unit_id=ANY(:unitIds)', { unitIds: context.unitIds })
+    const { entities: rows, raw } = await query.getRawAndEntities<{ intake_id: string; prior_requested_at: Date | null; pending_requests: number }>()
     if (!rows.length) return []
+    const requests = new Map(raw.map(row => [row.intake_id, row.prior_requested_at
+      ? { intakeId: row.intake_id, requestedAt: row.prior_requested_at, pendingCount: row.pending_requests } : null]))
     const counts = await this.database.getRepository(UploadSessionEntity).createQueryBuilder('u')
       .select('u.intake_id', 'id').addSelect('COUNT(DISTINCT u.sha256)::int', 'count')
       .where('u.intake_id IN (:...ids)', { ids: rows.map(row => row.id) }).groupBy('u.intake_id')
@@ -37,13 +53,32 @@ export class HospitalIntakesService {
     const destinations = await this.routes.destinations(context)
     const receipts = await this.receipt.states(rows)
     return rows.map(row => ({ ...row, status: receipts.get(row.id)?.receiving ? 'RECEIVING' : row.status, receipt: receipts.get(row.id), destination: destinations.find(destination => destination.unitId === row.unitId) ?? null,
+      priorExamRequest: requests.get(row.id) ?? null,
       files: [], fileCount: counts.find(count => count.id === row.id)?.count ?? 0 }))
+  }
+
+  async priorExamRequests(id: string, context: CompanyAccessContext) {
+    const intake = await this.access.require(id, context)
+    return this.database.query<Array<{ id: string; requestedAt: Date; physicianName: string; observation: string;
+      files: Array<{ id: string; name: string; contentType: string; sizeBytes: number; sent: boolean }> }>>(`
+      SELECT r.id, r.requested_at AS "requestedAt", u.full_name AS "physicianName", r.observation,
+        COALESCE((SELECT json_agg(json_build_object('id', o.id, 'name', o.original_name, 'contentType', o.content_type, 'sizeBytes', o.size_bytes, 'sent', true)
+          ORDER BY o.created_at, o.id) FROM exam_attachments a JOIN stored_objects o ON o.id=a.object_id
+          WHERE a.prior_exam_request_id=r.id AND o.hospital_intake_id=r.intake_id
+          AND a.superseded_at IS NULL AND a.validation_status='APPROVED' AND o.status='STORED'), '[]'::json) AS files
+      FROM hospital_prior_exam_requests r JOIN auth_users u ON u.id=r.requested_by_user_id
+      WHERE r.intake_id=$1 ORDER BY r.requested_at DESC, r.id DESC`, [intake.id])
   }
   async get(id: string, context: CompanyAccessContext) {
     const row = await this.access.require(id, context)
     await this.receipt.assertReady(row)
     const destinations = await this.routes.destinations(context)
+    const [priorExamRequest] = await this.database.query<Array<{ intakeId: string; requestedAt: Date; pendingCount: number }>>(`
+      SELECT intake.id AS "intakeId", r.requested_at AS "requestedAt", ${pendingPriorRequests} AS "pendingCount"
+      FROM hospital_intakes intake JOIN hospital_prior_exam_requests r ON r.intake_id=intake.id
+      WHERE intake.id=$1 ORDER BY r.requested_at DESC, r.id DESC LIMIT 1`, [row.id])
     return { ...await this.present(row), attachments: await this.attachments.list(row.id),
+      priorExamRequest: priorExamRequest ?? null,
       destination: destinations.find(destination => destination.unitId === row.unitId) ?? null }
   }
   async save(id: string, dto: SaveHospitalIntakeDto, context: CompanyAccessContext) {

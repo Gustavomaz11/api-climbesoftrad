@@ -7,6 +7,7 @@ import { ReportDeliveryService } from './report-delivery.service'
 import type { ReportActivityDto } from './report-lifecycle.contracts'
 import { assertRevisionAuthorized } from './report-revision.policy'
 import { ForbiddenException } from '@nestjs/common'
+import { comparativeReferenceSql } from '../patients/comparative-reference'
 
 @Injectable()
 export class ReportHistoryService {
@@ -28,7 +29,8 @@ export class ReportHistoryService {
     const events=central ? await this.db.query<unknown[]>(`SELECT e.id,e.action,e.reason,e.occurred_at AS "occurredAt",u.full_name AS "actorName",e.metadata
       FROM operational_events e JOIN auth_users u ON u.id=e.actor_user_id WHERE e.resource_id=$1 AND e.action LIKE 'REPORT_%'
       ORDER BY e.occurred_at DESC LIMIT 300`,[row.exam_id]) : []
-    const [exam]=await this.db.query<Array<{workflow_state:string;workflow_version:number;archived_at:Date|null}>>('SELECT workflow_state,workflow_version,archived_at FROM exams WHERE id=$1',[row.exam_id])
+    const [exam]=await this.db.query<Array<{workflow_state:string;workflow_version:number;archived_at:Date|null;prior:boolean}>>(
+      `SELECT workflow_state,workflow_version,archived_at,${comparativeReferenceSql('e')} AS prior FROM exams e WHERE id=$1`,[row.exam_id])
     if(!exam) throw new NotFoundException('Exame não encontrado.')
     const [latest]=await this.db.query<Array<{id:string}>>('SELECT id FROM exam_report_completions WHERE exam_id=$1 ORDER BY version DESC LIMIT 1',[row.exam_id])
     const isLatest=latest?.id===row.id
@@ -36,11 +38,11 @@ export class ReportHistoryService {
     if(central && context.role==='DOCTOR') {
       try {await assertRevisionAuthorized(row,context,this.db.manager);authorizedDoctor=true} catch(error) {if(!(error instanceof ForbiddenException)) throw error}
     }
-    const revisable=isLatest && !exam.archived_at && ['SIGNED','RESIGNED','REVIEW','REVALIDATED'].includes(exam.workflow_state)
+    const revisable=!exam.prior && isLatest && !exam.archived_at && ['SIGNED','RESIGNED','REVIEW','REVALIDATED'].includes(exam.workflow_state)
     return {versions,reviews,events,workflowState:exam.workflow_state,workflowVersion:exam.workflow_version,isLatest,
       canRevise:revisable && authorizedDoctor,canRevalidate:revisable && authorizedDoctor && exam.workflow_state==='REVIEW',
       canRequestReview:revisable && exam.workflow_state!=='REVIEW' && context.permissions.includes('reports.review.request'),
-      canAuthorize:central && isLatest && context.permissions.includes('reports.review.authorize')}
+      canAuthorize:!exam.prior && central && isLatest && context.permissions.includes('reports.review.authorize')}
   }
   async activity(id:string,dto:ReportActivityDto,context:CompanyAccessContext) {
     const row=await this.access.require(id,context)

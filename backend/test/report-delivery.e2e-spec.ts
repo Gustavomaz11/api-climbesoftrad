@@ -5,6 +5,7 @@ import { responseBody } from './operational-documents.fixture'
 import { initialCompanyId } from '../src/database/migrations/schema/legacy-company-mapping'
 import { OperationalAuditService } from '../src/modules/companies/operational-audit.service'
 import { syntheticSignature } from './synthetic-signature'
+import { syntheticDicom, syntheticPdf } from './synthetic-documents'
 import { getStorageToken } from '@nestjs/throttler'
 import { ReportSessionStore } from '../src/modules/exam-workflow/report-session-store.service'
 
@@ -61,6 +62,154 @@ describe('Doctor completion and explicit return to the origin hospital', () => {
     await f.api('post', `/exams/${id}/report/finalize`).send({ clientId,signatureId, expectedVersion: 1, contentHash: 'a'.repeat(64) }).expect(403)
     await doctor('put', `/exams/${id}/report`).send({ clientId,content }).expect(409)
     await doctor('post', `/exams/${id}/report/finalize`).send({ clientId,signatureId, expectedVersion: 1, contentHash: 'a'.repeat(64) }).expect(409)
+  })
+  it('delivers a doctor’s prior-exam requests and observations only to the sending hospital and unit', async () => {
+    const patientName = 'Paciente de comparação ' + randomUUID()
+    const studyDescription = 'TC de acompanhamento'
+    const exam = await f.exam({ patientName, studyDescription })
+    const route = `/exams/${exam.id}/prior-exam-requests`
+    const request = { requestId: randomUUID(), observation: 'Enviar a TC anterior e o laudo para comparação.' }
+    const doctorQueue = async () => responseBody<{ items: Array<{ canRequestPriorExams: boolean }> }>(
+      await doctor('get', '/exams').query({ patientName }).set('X-Portal-Kind', 'sourad').expect(200))
+    expect((await doctorQueue()).items[0]?.canRequestPriorExams).toBe(false)
+    await doctor('post', route).send(request).expect(409)
+    const source = responseBody<{ id: string }>(await f.api('post', '/companies').send({ name: 'Hospital de origem da comparação' }).expect(201))
+    const unit = responseBody<{ id: string }>(await f.api('post', '/hospital-units', source.id).send({ name: 'Origem da comparação' }).expect(201))
+    const otherUnit = responseBody<{ id: string }>(await f.api('post', '/hospital-units', source.id).send({ name: 'Outra unidade de origem' }).expect(201))
+    const [intake] = await f.database.query<Array<{ id: string }>>(`INSERT INTO hospital_intakes
+      (company_id,unit_id,study_uid,identity_hash,fields,status,exam_id,recipient_company_id,recipient_unit_id,updated_at)
+      VALUES($1,$2,$3,$4,$5,'SUBMITTED',$6,$7,$8,'2020-01-01') RETURNING id`,
+      [source.id, unit.id, randomUUID(), randomUUID(), { patientName, studyDescription }, exam.id, initialCompanyId, f.unit])
+    await f.database.query(`INSERT INTO hospital_intakes(company_id,unit_id,study_uid,identity_hash)
+      SELECT $1,$2,'study.'||n,'identity.'||n FROM generate_series(1,200) AS n`, [source.id, unit.id])
+    const hospitalQueue = async () => responseBody<Array<{ id: string; status: string; examId: string | null }>>(
+      await f.api('get', '/hospital/intakes', source.id).set('X-Portal-Kind', 'hospital').expect(200))
+    expect((await hospitalQueue()).map(row => row.id)).not.toContain(intake!.id)
+    expect((await doctorQueue()).items[0]?.canRequestPriorExams).toBe(true)
+    await hospital('post', route).send(request).expect(403)
+    await f.api('post', route).set('X-Unit-Id', f.secondUnit).send(request).expect(404)
+    await doctor('post', route).set('X-Portal-Kind', 'hospital').send(request).expect(403)
+    await doctor('post', route).set('X-Unit-Id', f.secondUnit).send(request).expect(404)
+    await doctor('post', route).send({ ...request, observation: 'x'.repeat(1001) }).expect(400)
+    await Promise.all([1, 2].map(() => doctor('post', route).set('X-Portal-Kind', 'sourad').send(request).expect(201)))
+    await doctor('post', route).send({ ...request, observation: 'Observação diferente' }).expect(409)
+    const queue = await hospitalQueue()
+    expect(queue[0]).toMatchObject({ id: intake!.id, examId: exam.id, status: 'SUBMITTED',
+      fields: { patientName, studyDescription }, priorExamRequest: { intakeId: intake!.id } })
+    expect(JSON.stringify(queue)).not.toContain(request.observation)
+    const notes = `/hospital/intakes/${intake!.id}/prior-exam-requests`
+    const read = () => f.api('get', notes, source.id).set('X-Portal-Kind', 'hospital')
+    await hospital('get', notes).expect(404)
+    await read().set('X-Unit-Id', otherUnit.id).expect(404)
+    await f.api('get', notes, source.id).set('X-Portal-Kind', 'sourad').expect(403)
+    const adminQueue = responseBody<{ items: { canRequestPriorExams: boolean }[] }>(
+      await f.api('get', '/exams').query({ patientName }).set('X-Portal-Kind', 'sourad').expect(200))
+    expect(adminQueue.items[0]?.canRequestPriorExams).toBe(true)
+    await f.api('post', route).set('X-Portal-Kind', 'sourad').send({ requestId: randomUUID() }).expect(201)
+    expect((await hospitalQueue())[0]).toMatchObject({ priorExamRequest: { pendingCount: 2 } })
+    const observations = responseBody<Array<{ id: string; observation: string; physicianName: string }>>(await read().expect(200))
+    expect(observations).toHaveLength(2)
+    expect(observations[0]?.observation).toBe('')
+    expect(observations[1]).toMatchObject({ id: request.requestId, observation: request.observation, physicianName: 'Médico sintético' })
+  })
+  it('lets the hospital profile read the observation for its own unit while the doctor is reporting', async () => {
+    const examId = await prepared()
+    const request = { requestId: randomUUID(), observation: 'Encaminhar o exame comparativo desta paciente.' }
+    await doctor('post', `/exams/${examId}/prior-exam-requests`).set('X-Portal-Kind', 'sourad').send(request).expect(201)
+    const rows = responseBody<Array<{ id: string; examId: string; status: string; priorExamRequest: { intakeId: string } | null }>>(
+      await hospital('get', '/hospital/intakes').set('X-Portal-Kind', 'hospital').expect(200))
+    const intake = rows.find(row => row.examId === examId)!
+    expect(intake).toMatchObject({ status: 'SUBMITTED', priorExamRequest: { intakeId: intake.id, pendingCount: 1 } })
+    const detail = responseBody<{ priorExamRequest: { intakeId: string } }>(
+      await hospital('get', `/hospital/intakes/${intake.id}`).expect(200))
+    expect(detail.priorExamRequest.intakeId).toBe(intake.id)
+    const notes = responseBody<Array<{ observation: string }>>(await hospital('get', `/hospital/intakes/${intake.id}/prior-exam-requests`).expect(200))
+    expect(notes.map(item => item.observation)).toEqual([request.observation])
+    expect((await f.current(examId)).exam.workflowState).toBe('IN_PROGRESS')
+    const filesPath = `/hospital/intakes/${intake.id}/prior-exam-requests/${request.requestId}/files`
+    const priorStudyUid = '1.2.826.0.1.3680043.10.800.999'
+    const bytes = syntheticDicom({ study: priorStudyUid, series: priorStudyUid + '.1', instance: priorStudyUid + '.1.1' })
+    await hospital('post', filesPath).set('X-Unit-Id', f.secondUnit).attach('file', bytes, 'anterior.dcm').expect(404)
+    await hospital('post', filesPath.replace(request.requestId, randomUUID())).attach('file', bytes, 'anterior.dcm').expect(404)
+    const count = await f.database.query<Array<{ count: string }>>('SELECT count(*) FROM exams')
+    const sendFile = () => hospital('post', filesPath).set('X-Portal-Kind','hospital').attach('file', bytes, 'anterior.dcm').expect(201)
+    const [one, two] = await Promise.all([sendFile(), sendFile()])
+    expect(one.body).toEqual(two.body)
+    const object = responseBody<{ id: string }>(one)
+    const list = responseBody<Array<{ id: string; priorExamRequestId?: string }>>(await doctor('get', `/exams/${examId}/attachments`).expect(200))
+    const sent = list.filter(file => file.priorExamRequestId === request.requestId)
+    expect(sent).toHaveLength(1)
+    const dicom = await doctor('get', `/exams/${examId}/attachments/${sent[0]!.id}/access`).expect(200)
+    expect(dicom.body).toMatchObject({ contentType: 'application/dicom' })
+    expect(f.storage.signedGetUrl).toHaveBeenLastCalledWith(expect.any(String), 300)
+    await doctor('get', `/exams/${object.id}/report`).expect(404)
+    expect(await f.database.query('SELECT id FROM dicom_studies WHERE study_uid=$1', [priorStudyUid])).toHaveLength(0)
+    expect(await f.database.query('SELECT count(*) FROM exams')).toEqual(count)
+    expect((await f.current(examId)).exam.workflowState).toBe('IN_PROGRESS')
+    await doctor('put', `/exams/${examId}/report`).send({ clientId, content }).expect(200)
+    expect(responseBody<Array<{files:{id:string}[]}>>(await hospital('get', `/hospital/intakes/${intake.id}/prior-exam-requests`).expect(200))[0]?.files)
+      .toEqual([expect.objectContaining({ id: object.id, name: 'anterior.dcm' })])
+    const pdf = await hospital('post', filesPath).attach('file', await syntheticPdf(), 'laudo anterior.pdf').expect(201)
+    const file = responseBody<{ id: string; contentType: string }>(pdf)
+    expect(file.contentType).toBe('application/pdf')
+    expect(f.storage.put.mock.lastCall?.[1]).toHaveProperty('contentDisposition', expect.stringContaining('inline;'))
+    const after = await hospital('get', `/hospital/intakes/${intake.id}`).expect(200)
+    expect(after.body).toMatchObject({ priorExamRequest: { pendingCount: 0 }, attachments: [] })
+    const queue = responseBody<{ items: Array<{ id: string }> }>(await doctor('get', '/exams')
+      .query({ patientName: (await f.current(examId)).exam.patientName }).expect(200))
+    expect(queue.items.find(row => row.id === examId)).toMatchObject({ documentCount: 1, priorExamCount: 2 })
+    const files = responseBody<Array<{ id: string; name: string; priorExamRequestId: string }>>(
+      await doctor('get', `/exams/${examId}/attachments`).expect(200))
+    const received = files.find(row => row.name === 'laudo anterior.pdf')!
+    expect(received.priorExamRequestId).toBe(request.requestId)
+    const access = () => doctor('get', `/exams/${examId}/attachments/${received.id}/access`).expect(200)
+    expect((await access()).body).toMatchObject({ contentType: 'application/pdf' })
+    expect(f.storage.signedGetUrl).toHaveBeenLastCalledWith(expect.any(String), 300, 'application/pdf')
+    await f.database.query("UPDATE stored_objects SET content_type='application/octet-stream' WHERE id=$1", [file.id])
+    expect((await access()).body).toMatchObject({ contentType: 'application/pdf' })
+    expect(f.storage.readHeader).toHaveBeenCalledWith(expect.any(String), 132)
+    await doctor('post', `/exams/${examId}/prior-exam-requests`).send({ requestId: randomUUID() }).expect(201)
+    const reopened = responseBody<Array<{ id: string }>>(await hospital('get', '/hospital/intakes').expect(200))
+    expect(reopened.find(row => row.id === intake.id)).toMatchObject({ priorExamRequest: { pendingCount: 1 } })
+  })
+  it('keeps a linked prior exam out of reporting while the current exam can still be reported', async () => {
+    const name = 'Histórico comparativo sintético'
+    const prior = await f.exam({ patientName: name, performedAt: '2026-10-01T10:00:00Z' })
+    const current = await f.exam({ patientName: name, patientId: prior.patientId })
+    const link = responseBody<{ id: string }>(await doctor('post', `/exams/${current.id}/comparatives`).send({ comparativeExamId: prior.id }).expect(201))
+    const route = `/exams/${prior.id}`
+    expect(responseBody<{ isPriorExam: boolean }>(await doctor('get', route + '/workflow-status').expect(200)).isPriorExam).toBe(true)
+    const queue = (view: string) => doctor('get','/exams').query({ queue: view, patientName: name }).expect(200)
+    expect(responseBody<{items:{id:string}[]}>(await queue('ACTIVE')).items.map(item => item.id)).toEqual([current.id])
+    expect(responseBody<{items:{id:string}[]}>(await queue('HISTORY')).items).toEqual([expect.objectContaining({ id: prior.id, isPriorExam: true })])
+    await doctor('get', route + '/report').expect(409)
+    await doctor('get', route + '/report/completion?view=history').expect(200)
+    await doctor('post', route + '/workflow/start').send({ expectedVersion: 1, reason: 'Teste de consulta' }).expect(409)
+    await doctor('put', route + '/report/presence/' + clientId).expect(409)
+    await doctor('put', route + '/report').send({ clientId, content }).expect(409)
+    await f.api('put', route + '/prescription').send({ content }).expect(409)
+    await doctor('post', route + '/report/finalize').send({ clientId, signatureId, expectedVersion: 1, contentHash: 'a'.repeat(64) }).expect(409)
+    expect(await f.database.query('SELECT exam_id FROM exam_report_drafts WHERE exam_id=$1', [prior.id])).toHaveLength(0)
+    await doctor('post', `/exams/${current.id}/workflow/start`).send({ expectedVersion: (await f.current(current.id)).exam.workflowVersion, reason: 'Laudar o exame atual' }).expect(201)
+    await f.api('delete', `/exams/${current.id}/comparatives/${link.id}`).expect(200)
+    expect(responseBody<{ isPriorExam: boolean }>(await doctor('get', route + '/workflow-status').expect(200)).isPriorExam).toBe(false)
+  })
+  it('shows the signed historical version and permits finalization only on the current study', async () => {
+    const prior = await prepared()
+    const signed = responseBody<{ id: string }>(await finalize(prior))
+    const earlier = (await f.current(prior)).exam
+    const current = await f.exam({ patientId: earlier.patientId, patientName: earlier.patientName, performedAt: '2026-11-01T12:00:00Z' })
+    await doctor('post', `/exams/${current.id}/comparatives`).send({ comparativeExamId: prior }).expect(201)
+    const version = (await f.current(prior)).exam.workflowVersion
+    await doctor('post', `/exams/${prior}/report/revise`).send({ completionId: signed.id, expectedVersion: version, reason: 'Revisão sintética de teste' }).expect(409)
+    await f.api('post', `/exams/${prior}/report/send`).send({ completionId: signed.id }).expect(409)
+    expect(responseBody<{ id: string }>(await doctor('get', `/exams/${prior}/report/completion?view=history`).expect(200))).toMatchObject({ id: signed.id, content })
+    const history = responseBody<{ canRevise: boolean }>(await doctor('get', `/report-versions/${signed.id}/history`).expect(200))
+    expect(history.canRevise).toBe(false)
+    await doctor('post', `/exams/${current.id}/workflow/start`).send({ expectedVersion: (await f.current(current.id)).exam.workflowVersion, reason: 'Laudar estudo atual' }).expect(201)
+    const result = await finalize(current.id)
+    expect(result.status).toBe(201)
+    expect(responseBody<{ examId: string }>(result).examId).toBe(current.id)
   })
   it('finalizes exactly once, freezes the report and exposes it only after explicit delivery', async () => {
     const id = await prepared()

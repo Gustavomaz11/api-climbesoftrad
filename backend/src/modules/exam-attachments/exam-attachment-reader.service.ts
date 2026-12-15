@@ -5,6 +5,7 @@ import type { CompanyAccessContext } from '../companies/company-context.contract
 import { OperationalAuditService } from '../companies/operational-audit.service'
 import { ExamAccessService } from '../exams/exam-access.service'
 import { R2ObjectStorage } from '../exams/r2-object-storage.service'
+import { hospitalFileAccess } from './hospital-file-access'
 
 @Injectable()
 export class ExamAttachmentReaderService {
@@ -25,6 +26,7 @@ export class ExamAttachmentReaderService {
     return records.map((record) => ({
       id: record.id,
       category: record.category,
+      priorExamRequestId: record.priorExamRequestId,
       version: record.version,
       replacesId: record.replacesId,
       current: !record.supersededAt,
@@ -44,7 +46,7 @@ export class ExamAttachmentReaderService {
     if (!context.permissions.includes('attachments.view'))
       return { status: 'NOT_AUTHORIZED', count: 0 }
     const records = await this.database.getRepository(ExamAttachmentEntity).find({
-      where: { examId, companyId: context.companyId, supersededAt: IsNull() },
+      where: { examId, companyId: context.companyId, supersededAt: IsNull(), priorExamRequestId: IsNull() },
       relations: { object: true },
     })
     if (!records.length) return { status: 'UNAVAILABLE', count: 0 }
@@ -68,7 +70,7 @@ export class ExamAttachmentReaderService {
     if (status !== 'AVAILABLE')
       throw new ConflictException('Arquivo requer conferência de integridade ou recuperação.')
     const expiresIn = 300
-    const url = await this.audit.external(
+    const access = await this.audit.external(
       context,
       {
         action: 'EXAM_ATTACHMENT_ACCESSED',
@@ -77,14 +79,15 @@ export class ExamAttachmentReaderService {
         unitId: exam.unitId,
         metadata: { attachmentId: id, version: record.version, expiresIn },
       },
-      () => this.objects.signedGetUrl(record.object.storageKey, expiresIn),
+      async () => record.category === 'HOSPITAL'
+        ? hospitalFileAccess(this.objects, record.object, expiresIn)
+        : { url: await this.objects.signedGetUrl(record.object.storageKey, expiresIn), contentType: record.object.contentType },
     )
     return {
       id,
       name: record.object.originalName,
-      contentType: record.object.contentType,
+      ...access,
       sizeBytes: record.object.sizeBytes,
-      url,
       expiresAt: new Date(Date.now() + expiresIn * 1000),
     }
   }

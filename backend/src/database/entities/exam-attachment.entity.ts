@@ -18,6 +18,7 @@ export class ExamAttachmentEntity {
   @Column({ name: 'company_id', type: 'uuid' }) companyId: string
   @Column({ name: 'exam_id', type: 'uuid' }) examId: string
   @Column({ name: 'object_id', type: 'uuid' }) objectId: string
+  @Column({ name: 'prior_exam_request_id', type: 'uuid', nullable: true }) priorExamRequestId: string | null
   @Column({ type: 'varchar', length: 20 }) category: ExamAttachmentCategory | 'HOSPITAL'
   @Column({ type: 'integer', default: 1 }) version: number
   @Column({ name: 'replaces_id', type: 'uuid', nullable: true }) replacesId: string | null

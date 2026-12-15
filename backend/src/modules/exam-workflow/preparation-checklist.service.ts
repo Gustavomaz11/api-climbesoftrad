@@ -93,7 +93,7 @@ export class PreparationChecklistService {
         if (item.item === 'COMPARATIVE' && item.confirmed && !item.exceptionReason) {
           const [accessible] = await manager.query<Array<{ available: boolean }>>(
             `SELECT EXISTS(
-            SELECT 1 FROM exam_attachments WHERE id=ANY($1::uuid[]) AND exam_id=$2 AND category='COMPARATIVE'
+            SELECT 1 FROM exam_attachments WHERE id=ANY($1::uuid[]) AND exam_id=$2 AND (category='COMPARATIVE' OR prior_exam_request_id IS NOT NULL)
             UNION ALL SELECT 1 FROM exam_comparatives c JOIN exams prior ON prior.id=c.comparative_exam_id
             WHERE c.id=ANY($1::uuid[]) AND c.exam_id=$2 AND c.active AND ($3 OR prior.unit_id=ANY($4::uuid[]))) AS available`,
             [current.evidenceIds, exam.id, context.allUnits, context.unitIds],

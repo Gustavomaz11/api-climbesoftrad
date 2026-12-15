@@ -28,6 +28,32 @@ describe('DICOM viewing in the hospital before submission (e2e)', () => {
     const url = new URL(result.url), token = new URL(url.searchParams.get('configUrl')!).pathname.split('/')[4]!
     return { url, token }
   }
+  it('downloads the original DICOM before submission with the viewer offline and keeps the ticket scoped to the hospital', async () => {
+    const config = f.app.get(ConfigService)
+    config.set('OHIF_VIEWER_URL', '')
+    try {
+      const url = `/hospital/intakes/${intake.id}/images/download`
+      await f.api('post', url, otherCompany).expect(404)
+      await f.api('post', url).set('X-Unit-Id', f.secondUnit).expect(404)
+      await f.api('post', url).set('X-Portal-Kind', 'sourad').expect(403)
+      const ticket = responseBody<{ url: string }>(await f.api('post', url).set('X-Portal-Kind','hospital').expect(201))
+      const path = new URL(ticket.url).pathname
+      const token = path.split('/').pop()!
+      const zip = await request(f.server).get(path).buffer(true).parse((res, done) => {
+        const chunks: Buffer[] = []
+        res.on('data', (chunk: Buffer) => chunks.push(chunk))
+        res.on('end', () => done(null, Buffer.concat(chunks)))
+      }).expect(200).expect('Content-Type', 'application/zip').expect('Content-Disposition', /attachment/)
+      const bytes = responseBody<Buffer>(zip)
+      expect(bytes.includes(Buffer.from(`${studyUid}/${seriesUid}/${instanceUid}.dcm`))).toBe(true)
+      expect(bytes.includes(syntheticDicom({ study: studyUid, series: seriesUid, instance: instanceUid }))).toBe(true)
+      await request(f.server).get(`/api/v1/dicom-viewer/${token}/config`).expect(403)
+      await f.database.query("UPDATE dicom_viewer_grants SET expires_at=now()-interval '1 second'")
+      await request(f.server).get(path).expect(401)
+      expect(f.archive.store).not.toHaveBeenCalled()
+      expect(responseBody<{ total: number }>(await f.api('get', '/exams').expect(200)).total).toBe(0)
+    } finally { config.set('OHIF_VIEWER_URL', 'http://localhost:8050') }
+  })
   it('opens the draft in OHIF without creating an exam or forwarding files; reuses prepared images', async () => {
     const { url, token } = await open()
     expect(url.pathname).toBe('/viewer')

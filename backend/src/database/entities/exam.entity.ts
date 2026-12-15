@@ -1,4 +1,5 @@
 import { standardModalities } from '../../modules/exam-modalities/standard-modalities'
+import { comparativeReferenceSql } from '../../modules/patients/comparative-reference'
 import {
   Column,
   CreateDateColumn,
@@ -7,6 +8,7 @@ import {
   ManyToOne,
   PrimaryGeneratedColumn,
   UpdateDateColumn,
+  VirtualColumn,
 } from 'typeorm'
 import { AuthUserEntity } from './auth-user.entity'
 import { HospitalUnitEntity } from './hospital-unit.entity'
@@ -28,6 +30,8 @@ export type ExamPriority = (typeof examPriorities)[number]
 
 @Entity({ name: 'exams' })
 export class ExamEntity {
+  @VirtualColumn({ type: 'boolean', query: comparativeReferenceSql })
+  isPriorExam?: boolean
   @Column({ name: 'height_meters', type: 'double precision', nullable: true })
   heightMeters: number | null
   @Column({ name: 'weight_kg', type: 'double precision', nullable: true })

@@ -21,6 +21,7 @@ import { ExamAccessService } from './exam-access.service'
 import { R2ObjectStorage } from './r2-object-storage.service'
 import { assertUploadedFileSignature } from './uploaded-file-security'
 import { WorkflowStoreService } from '../exam-workflow/workflow-store.service'
+import { assertNotPriorExam } from '../exam-workflow/workflow-mutation-policy'
 import { PrescriptionProtocolsService } from '../contrast-protocols/prescription-protocols.service'
 import type { PrescriptionProtocolSnapshot } from '../../database/entities/prescription-protocol-selection.entity'
 
@@ -146,6 +147,7 @@ export class ExamPrescriptionsService {
 
   async uploadImage(examId: string, file: Express.Multer.File, context: CompanyAccessContext) {
     return this.workflow.writable(examId, context, async (exam) => {
+      assertNotPriorExam(exam)
       const extension = imageExtensions[file.mimetype]
       if (!extension) throw new BadRequestException('Formato de imagem não permitido.')
       assertUploadedFileSignature(file)
@@ -183,6 +185,7 @@ export class ExamPrescriptionsService {
     timestamp = new Date().toISOString(),
     protocolSelectionId?: string,
   ) {
+    assertNotPriorExam(exam)
     const serialized = JSON.stringify(content)
     if (Buffer.byteLength(serialized, 'utf8') > 2_000_000)
       throw new PayloadTooLargeException('Prescrição excede o limite permitido.')

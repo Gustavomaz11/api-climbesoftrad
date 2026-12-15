@@ -1,6 +1,7 @@
 import { ConflictException, ForbiddenException } from '@nestjs/common'
 import type { ExamEntity } from '../../database/entities/exam.entity'
 import type { CompanyAccessContext } from '../companies/company-context.contracts'
+import { assertNotPriorExam } from '../exam-workflow/workflow-mutation-policy'
 
 export const assertReportOwner = (exam: ExamEntity, context: CompanyAccessContext) => {
   if (exam.reportingUserId && exam.reportingUserId !== context.userId)
@@ -8,6 +9,7 @@ export const assertReportOwner = (exam: ExamEntity, context: CompanyAccessContex
 }
 
 export const assertReportEditing = (exam: ExamEntity, context: CompanyAccessContext) => {
+  assertNotPriorExam(exam)
   assertReportOwner(exam, context)
   if (context.role === 'DOCTOR' && (!exam.reportingUserId || exam.workflowState !== 'IN_PROGRESS'))
     throw new ConflictException('Inicie a elaboração para assumir este exame na sua fila.')

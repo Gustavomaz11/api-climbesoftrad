@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common'
+import { ConflictException, Injectable, NotFoundException } from '@nestjs/common'
 import { assertComparativeSelection } from './exam-comparative.policy'
 import { DataSource } from 'typeorm'
 import { ExamComparativeEntity } from '../../database/entities/exam-comparative.entity'
@@ -69,6 +69,8 @@ export class ExamComparativesService {
         companyId: context.companyId,
       })
       if (link?.active) return link
+      if (currentTarget.workflowState === 'IN_PROGRESS')
+        throw new ConflictException('Encerre a elaboração em andamento antes de vincular este exame como anterior.')
       link = await repo.save(
         repo.create({
           ...link,

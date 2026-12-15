@@ -27,9 +27,9 @@ export class PreparationEvidenceService {
   }
   async collect(exam: ExamEntity, manager: EntityManager): Promise<ChecklistEvidence[]> {
     const files = await manager.query<FileEvidence[]>(
-      `SELECT a.id,a.category,o.storage_key,o.size_bytes,o.sha256
+        `SELECT a.id,CASE WHEN a.prior_exam_request_id IS NOT NULL THEN 'COMPARATIVE' ELSE a.category END AS category,o.storage_key,o.size_bytes,o.sha256
       FROM exam_attachments a JOIN stored_objects o ON o.id=a.object_id AND o.company_id=a.company_id
-      WHERE a.exam_id=$1 AND a.company_id=$2 AND a.superseded_at IS NULL AND a.validation_status='APPROVED' AND o.status='STORED'`,
+        WHERE a.exam_id=$1 AND a.company_id=$2 AND a.superseded_at IS NULL AND a.validation_status='APPROVED' AND o.status='STORED'`,
       [exam.id, exam.companyId],
     )
     const accepted: FileEvidence[] = []
@@ -50,7 +50,7 @@ export class PreparationEvidenceService {
       AND (EXISTS(SELECT 1 FROM dicom_studies s JOIN dicom_instances i ON i.study_id=s.id JOIN stored_objects o ON o.id=i.object_id
         WHERE s.exam_id=prior.id AND s.completed_at IS NOT NULL AND o.status='STORED')
         OR EXISTS(SELECT 1 FROM exam_attachments a JOIN stored_objects o ON o.id=a.object_id
-          WHERE a.exam_id=prior.id AND a.superseded_at IS NULL AND a.validation_status='APPROVED' AND o.status='STORED'))`,
+          WHERE a.exam_id=prior.id AND a.prior_exam_request_id IS NULL AND a.superseded_at IS NULL AND a.validation_status='APPROVED' AND o.status='STORED'))`,
       [exam.id, exam.companyId, exam.patientId],
     )
     return preparationItems.map((item) => {

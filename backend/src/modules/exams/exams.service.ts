@@ -14,6 +14,8 @@ import type { CompanyAccessContext } from '../companies/company-context.contract
 import type { CreateExamDto } from './dto/create-exam.dto'
 import type { ListExamsQueryDto } from './dto/list-exams-query.dto'
 import { examImageSummaries } from './exam-image-summary'
+import { PriorExamRequestsService } from './prior-exam-requests.service'
+import { comparativeReferenceSql } from '../patients/comparative-reference'
 
 const startOfNextUtcDay = (date: string) => {
   const nextDay = new Date(`${date}T00:00:00.000Z`)
@@ -37,6 +39,7 @@ export class ExamsService {
     private readonly audit: OperationalAuditService,
     private readonly patients: PatientExamResolverService,
     private readonly catalog: ExamDescriptionResolverService,
+    private readonly priorExamRequests: PriorExamRequestsService,
   ) {}
 
   async list(query: ListExamsQueryDto, context: CompanyAccessContext) {
@@ -51,7 +54,10 @@ export class ExamsService {
         unitIds: context.unitIds,
       })
 
-    if (query.assignment === 'UNASSIGNED') builder.andWhere("(exam.reporting_user_id IS NULL OR exam.workflow_state='TYPED')")
+    if (query.assignment === 'UNASSIGNED') {
+      const references = query.queue === 'HISTORY' || query.queue === 'ALL' ? ' OR ' + comparativeReferenceSql('exam') : ''
+      builder.andWhere(`(exam.reporting_user_id IS NULL OR exam.workflow_state='TYPED'${references})`)
+    }
     if (query.assignment === 'MINE') {
       builder.andWhere('exam.reporting_user_id=:reportingUserId', { reportingUserId: context.userId })
       builder.andWhere("exam.archived_at IS NULL AND exam.workflow_state<>'CANCELLED'")
@@ -59,8 +65,9 @@ export class ExamsService {
     }
     if (query.workflowState) builder.andWhere('exam.workflow_state=:workflowState', { workflowState: query.workflowState })
     if (query.queue === 'ARCHIVED') builder.andWhere('exam.archived_at IS NOT NULL')
-    else if (query.queue === 'HISTORY') builder.andWhere("(exam.archived_at IS NOT NULL OR exam.workflow_state='CANCELLED')")
+    else if (query.queue === 'HISTORY') builder.andWhere(`(exam.archived_at IS NOT NULL OR exam.workflow_state='CANCELLED' OR ${comparativeReferenceSql('exam')})`)
     else if (query.queue !== 'ALL') {
+      builder.andWhere('NOT ' + comparativeReferenceSql('exam'))
       builder.andWhere("exam.archived_at IS NULL AND exam.workflow_state<>'CANCELLED'")
       if (query.queue === 'PREPARATION') builder.andWhere("exam.workflow_state IN ('TO_PREPARE','PENDING','RECALLED')")
     }
@@ -90,7 +97,7 @@ export class ExamsService {
       .getManyAndCount()
 
     return {
-      items: await this.withExamMetadata(items),
+      items: await this.withExamMetadata(items, context),
       total,
       page: query.page,
       pageSize: query.pageSize,
@@ -239,12 +246,12 @@ export class ExamsService {
     return transaction ? persist(transaction) : this.database.transaction(persist)
   }
 
-  private async withExamMetadata(exams: ExamEntity[]) {
+  private async withExamMetadata(exams: ExamEntity[], context: CompanyAccessContext) {
     if (exams.length === 0) return []
 
     const activeSince = new Date(Date.now() - reportPresenceTtlMs)
     const examIds = exams.map((exam) => exam.id)
-    const [presences, commentCounts,images] = await Promise.all([
+    const [presences, commentCounts, images, canRequestPriorExams, fileCounts] = await Promise.all([
       this.reportPresences.find({
         where: { examId: In(examIds), lastSeenAt: MoreThanOrEqual(activeSince) },
         relations: { user: true },
@@ -258,7 +265,20 @@ export class ExamsService {
         .groupBy('comment.exam_id')
         .getRawMany<{ examId: string; commentCount: string }>(),
       examImageSummaries(this.database,examIds),
+      this.priorExamRequests.eligibleExams(exams, context),
+      context.permissions.includes('attachments.view')
+        ? this.database.query<Array<{ examId: string; documentCount: number; priorExamCount: number }>>(`
+          SELECT a.exam_id AS "examId",
+            count(*) FILTER (WHERE a.prior_exam_request_id IS NULL)::int AS "documentCount",
+            count(*) FILTER (WHERE a.prior_exam_request_id IS NOT NULL)::int AS "priorExamCount"
+          FROM exam_attachments a JOIN stored_objects o
+            ON o.id=a.object_id AND o.company_id=a.company_id AND o.exam_id=a.exam_id
+          WHERE a.exam_id=ANY($1::uuid[]) AND a.company_id=$2 AND a.superseded_at IS NULL
+            AND a.validation_status='APPROVED' AND o.status='STORED'
+          GROUP BY a.exam_id`, [examIds, context.companyId])
+        : [],
     ])
+    const filesByExam = new Map(fileCounts.map(row => [row.examId, row]))
     const reportingUserByExam = new Map<string, string>()
     for (const presence of presences) {
       if (!reportingUserByExam.has(presence.examId)) {
@@ -287,6 +307,8 @@ export class ExamsService {
       reportingUserName: (exam.reportingUserId ? ownerNames.get(exam.reportingUserId) : null) ?? reportingUserByExam.get(exam.id) ?? null,
       recallPurpose:recallByExam.get(exam.id)??null,
       commentCount: commentCountByExam.get(exam.id) ?? 0,
+      documentCount: filesByExam.get(exam.id)?.documentCount ?? 0,
+      priorExamCount: filesByExam.get(exam.id)?.priorExamCount ?? 0,
       imageStatus:images.get(exam.id)?.imageStatus??'NO_IMAGES',
       imageSeriesCount:images.get(exam.id)?.imageSeriesCount??0,
       imageInstanceCount:images.get(exam.id)?.imageInstanceCount??0,
@@ -295,6 +317,7 @@ export class ExamsService {
       reportFinalizedAt: completionByExam.get(exam.id)?.finalized_at ?? null,
       reportSentAt: completionByExam.get(exam.id)?.sent_at ?? null,
       reportHasOrigin: Boolean(completionByExam.get(exam.id)?.origin_unit_id),
+      canRequestPriorExams: canRequestPriorExams.has(exam.id),
     }))
   }
 }

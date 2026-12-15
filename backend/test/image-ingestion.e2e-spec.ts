@@ -364,6 +364,7 @@ describe('Resumable files and DICOM ingestion (e2e)', () => {
     ).toBe('PUBLISHED')
   })
   it('delivers a scoped ZIP with a manifest and rejects an expired ticket', async () => {
+    f.app.get(ConfigService).set('OHIF_VIEWER_URL', '')
     const target = await upload(
       syntheticDicom({
         study: '1.2.111.1',
@@ -372,10 +373,13 @@ describe('Resumable files and DICOM ingestion (e2e)', () => {
         patient: 'ZIP-SYNTHETIC',
       }),
     )
-    const ticket = responseBody<{ url: string }>(
+    const secondInstance = syntheticDicom({ study: '1.2.111.1', series: '1.2.111.4', instance: '1.2.111.5', patient: 'ZIP-SYNTHETIC' })
+    expect((await upload(secondInstance)).examId).toBe(target.examId)
+    const ticket = responseBody<{ url: string; path: string }>(
       await f.api('post', `/exams/${target.examId}/images/download`).expect(201),
     )
     const path = new URL(ticket.url).pathname
+    expect(path).toBe('/api/v1' + ticket.path)
     const audit = f.app.get(OperationalAuditService),
       original = audit.record.bind(audit)
     let delivered: () => void = () => {}
@@ -403,6 +407,8 @@ describe('Resumable files and DICOM ingestion (e2e)', () => {
     expect(bytes.subarray(0, 2).toString()).toBe('PK')
     expect(bytes.includes(Buffer.from('manifest.json'))).toBe(true)
     expect(bytes.includes(Buffer.from('1.2.111.1/1.2.111.2/1.2.111.3.dcm'))).toBe(true)
+    expect(bytes.includes(Buffer.from('1.2.111.1/1.2.111.4/1.2.111.5.dcm'))).toBe(true)
+    expect(bytes.includes(secondInstance)).toBe(true)
     await f.database.query("UPDATE dicom_viewer_grants SET expires_at=now()-interval '1 second'")
     await request(f.server).get(path).expect(401)
     await f

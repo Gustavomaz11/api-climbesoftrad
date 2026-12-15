@@ -14,6 +14,16 @@ const isWebp = (buffer: Buffer) =>
   buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
   buffer.subarray(8, 12).toString('ascii') === 'WEBP'
 const isPdf = (buffer: Buffer) => buffer.subarray(0, 5).toString('ascii') === '%PDF-'
+export function hospitalFileType(buffer: Buffer) {
+  if (buffer.toString('latin1', 128, 132) === 'DICM') return 'application/dicom'
+  if (isPdf(buffer)) return 'application/pdf'
+  if (isPng(buffer)) return 'image/png'
+  if (isJpeg(buffer)) return 'image/jpeg'
+  if (isGif(buffer)) return 'image/gif'
+  if (isWebp(buffer)) return 'image/webp'
+  return 'application/octet-stream'
+}
+
 const isZip = (buffer: Buffer) =>
   startsWith(buffer, [0x50, 0x4b, 0x03, 0x04]) ||
   startsWith(buffer, [0x50, 0x4b, 0x05, 0x06]) ||

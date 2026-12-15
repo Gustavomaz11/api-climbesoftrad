@@ -1,4 +1,5 @@
 import { ConflictException, ForbiddenException, Injectable } from '@nestjs/common'
+import { assertNotPriorExam } from '../exam-workflow/workflow-mutation-policy'
 import { DataSource } from 'typeorm'
 import type { CompanyAccessContext } from '../companies/company-context.contracts'
 import { CompanyPresentationService } from '../companies/company-presentation.service'
@@ -26,6 +27,7 @@ export class ReportCompletionService {
     if (context.role !== 'DOCTOR') throw new ForbiddenException('Somente o médico pode finalizar o laudo.')
     const row = await this.db.transaction(async manager => {
       const exam = await this.workflow.exam(id, context, manager, true)
+      assertNotPriorExam(exam)
       const [existing] = await manager.query<CompletedReportRow[]>('SELECT * FROM exam_report_completions WHERE exam_id=$1 ORDER BY version DESC LIMIT 1', [id])
       const draft=await this.drafts.get(id,context,manager)
       const revising=Boolean(existing && draft.base_completion_id===existing.id && exam.workflowState==='IN_PROGRESS')

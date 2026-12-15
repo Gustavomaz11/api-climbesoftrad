@@ -5,7 +5,7 @@ import { initialCompanyId } from '../src/database/migrations/schema/legacy-compa
 import { UploadSessionEntity } from '../src/database/entities/upload-session.entity'
 import { ImageIngestionWorker } from '../src/modules/dicom/image-ingestion-worker.service'
 import { createOperationalDocumentsFixture, responseBody } from './operational-documents.fixture'
-import { syntheticDicom } from './synthetic-documents'
+import { syntheticDicom, syntheticPdf } from './synthetic-documents'
 
 describe('Hospital review before delivery to SouRad (e2e)', () => {
   let f: Awaited<ReturnType<typeof createOperationalDocumentsFixture>>
@@ -176,9 +176,9 @@ describe('Hospital review before delivery to SouRad (e2e)', () => {
     const added = responseBody<State>(await upload('evolução.xyz', bytes, intake.version).expect(201))
     const [file] = added.attachments
     expect(file).toMatchObject({ name: 'evolução.xyz', sizeBytes: limit, sent: false })
-    expect(f.storage.put).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
-      contentType: 'application/octet-stream', contentDisposition: expect.stringContaining('attachment;'),
-    }))
+    const uploadHeaders = f.storage.put.mock.lastCall?.[1]
+    expect(uploadHeaders).toHaveProperty('contentType', 'application/octet-stream')
+    expect(uploadHeaders).toHaveProperty('contentDisposition', expect.stringContaining('attachment;'))
     await upload('stale', Buffer.from('abc'), intake.version).expect(409)
     const extra = responseBody<State>(await upload('sem-extensao', Buffer.alloc(0), added.version).expect(201))
     const empty = extra.attachments.find(item => item.name === 'sem-extensao')!
@@ -187,25 +187,39 @@ describe('Hospital review before delivery to SouRad (e2e)', () => {
     const removed = responseBody<State>(await f.api('delete', route + '/' + empty.id + '?expectedVersion=' + extra.version).expect(200))
     expect(removed.attachments).toEqual([file])
     const access = route + '/' + file!.id + '/access'
-    await f.api('get', path).expect(200).expect(res => expect(res.body.attachments).toEqual([file]))
+    expect(responseBody<State>(await f.api('get', path).expect(200)).attachments).toEqual([file])
     await f.api('get', access, recipientCompany).expect(404)
     await f.api('get', access).expect(200)
     const objectKey = f.storage.signedGetUrl.mock.lastCall![0]
     const savedBytes = f.stored.get(objectKey)!
     expect(savedBytes.body.equals(bytes)).toBe(true)
-    const confirmation = { expectedVersion: removed.version, fields: { ...intake.fields, country: 'Brasil', priority: 'ROTINA', performedAt: '2026-11-10T10:00:00-03:00' } }
+    const documentsToSend = [
+      { name: 'Documento do paciente.pdf', bytes: await syntheticPdf() },
+      { name: 'Exame anterior.dcm', bytes: syntheticDicom() },
+      { name: 'Prescrição anterior.pdf', bytes: await syntheticPdf() },
+    ]
+    let draft = removed
+    for (const document of documentsToSend) {
+      draft = responseBody<State>(await upload(document.name, document.bytes, draft.version).expect(201))
+    }
+    const names = [file!.name, ...documentsToSend.map(document => document.name)].sort()
+    expect(draft.attachments.map(item => item.name).sort()).toEqual(names)
+    const confirmation = { expectedVersion: draft.version, fields: { ...intake.fields, country: 'Brasil', priority: 'ROTINA', performedAt: '2026-11-10T10:00:00-03:00' } }
     f.stored.delete(objectKey)
     await f.api('post', path + '/submit').send(confirmation).expect(409)
-    await f.api('get', path).expect(200).expect(res => expect(res.body.status).toBe('DRAFT'))
+    expect(responseBody<{ status: string }>(await f.api('get', path).expect(200)).status).toBe('DRAFT')
     f.stored.set(objectKey, savedBytes)
     const { examId } = responseBody<{ examId: string }>(await f.api('post', path + '/submit').send(confirmation).expect(201))
     await f.api('post', path + '/submit').send(confirmation).expect(201)
     const documents = '/exams/' + examId + '/attachments'
     const published = responseBody<Array<{ id: string; category: string; name: string }>>(await f.api('get', documents, recipientCompany).expect(200))
-    expect(published).toHaveLength(1)
-    expect(published[0]).toMatchObject({ category: 'HOSPITAL', name: file!.name })
-    await f.api('get', documents + '/' + published[0]!.id + '/access', recipientCompany).expect(200)
-    await f.api('get', path).expect(200).expect(res => expect(res.body.attachments[0].sent).toBe(true))
-    await upload('late', Buffer.from('abc'), removed.version).expect(409)
+    expect(published.map(item => item.name).sort()).toEqual(names)
+    for (const item of published) {
+      expect(item.category).toBe('HOSPITAL')
+      await f.api('get', documents + '/' + item.id + '/access', recipientCompany).expect(200)
+    }
+    const sent = responseBody<State>(await f.api('get', path).expect(200))
+    expect(sent.attachments.filter(item => item.sent).map(item => item.name).sort()).toEqual(names)
+    await upload('late', Buffer.from('abc'), draft.version).expect(409)
   }, 60000)
 })

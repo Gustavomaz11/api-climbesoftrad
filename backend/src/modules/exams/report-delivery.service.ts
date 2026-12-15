@@ -8,6 +8,7 @@ import { hydrateCompletedContent } from './completed-report-document'
 import type { CompletedReportRow, SendReportDto } from './report-completion.contracts'
 import { assertHospitalOriginReceived } from './report-origin.policy'
 import {assertRevisionAuthorized} from './report-revision.policy'
+import { assertNotPriorExam } from '../exam-workflow/workflow-mutation-policy'
 
 @Injectable()
 export class ReportDeliveryService {
@@ -17,15 +18,18 @@ export class ReportDeliveryService {
     return { ...row.snapshot, content: await hydrateCompletedContent(row.snapshot.content, this.storage), id: row.id,
       examId: row.exam_id, finalizedAt: row.finalized_at, sentAt: row.sent_at, version: row.version, previousVersionId:row.previous_version_id, revisionReason:row.revision_reason, physicianUserId:row.physician_user_id, digitallySigned: false }
   }
-  async get(id: string, context: CompanyAccessContext) {
+  async get(id: string, context: CompanyAccessContext, historical = false) {
     this.workflow.permission(context, 'reports.view')
-    await this.workflow.exam(id, context)
+    const exam = await this.workflow.exam(id, context)
     const [row] = await this.db.query<CompletedReportRow[]>('SELECT * FROM exam_report_completions WHERE exam_id=$1 ORDER BY version DESC LIMIT 1', [id])
-    const [draft]=await this.db.query<Array<{base_completion_id:string|null}>>('SELECT base_completion_id FROM exam_report_drafts WHERE exam_id=$1',[id])
-    const exam=await this.workflow.exam(id,context)
-    if(row && draft?.base_completion_id===row.id && ['IN_PROGRESS','TYPED'].includes(exam.workflowState) && exam.reportingUserId===context.userId) return {completion:null}
-    if(row && draft?.base_completion_id===row.id && exam.workflowState==='TYPED' && context.role==='DOCTOR') {
-      try{await assertRevisionAuthorized(row,context,this.db.manager);return {completion:null}}catch(error){if(!(error instanceof ForbiddenException))throw error}
+    if (row && !historical && !exam.isPriorExam && ['IN_PROGRESS','TYPED'].includes(exam.workflowState)) {
+      const [draft]=await this.db.query<Array<{base_completion_id:string|null}>>('SELECT base_completion_id FROM exam_report_drafts WHERE exam_id=$1',[id])
+      if(draft?.base_completion_id===row.id) {
+        if(exam.reportingUserId===context.userId) return {completion:null}
+        if(exam.workflowState==='TYPED' && context.role==='DOCTOR') {
+          try{await assertRevisionAuthorized(row,context,this.db.manager);return {completion:null}}catch(error){if(!(error instanceof ForbiddenException))throw error}
+        }
+      }
     }
     if(row) await this.audit.record(context,{action:'REPORT_VERSION_ACCESSED',resourceType:'exam',resourceId:id,unitId:row.unit_id,metadata:{completionId:row.id,version:row.version}})
     return row ? this.document(row) : { completion: null }
@@ -34,6 +38,7 @@ export class ReportDeliveryService {
     this.workflow.permission(context, 'reports.deliver')
     const row = await this.db.transaction(async manager => {
       const exam = await this.workflow.exam(id, context, manager, true)
+      assertNotPriorExam(exam)
       const [completed] = await manager.query<CompletedReportRow[]>('SELECT * FROM exam_report_completions WHERE exam_id=$1 AND id=$2 FOR UPDATE', [id, dto.completionId])
       if (!completed) throw new ConflictException('Finalize o laudo antes de enviá-lo ao hospital.')
       const [latest]=await manager.query<Array<{id:string}>>('SELECT id FROM exam_report_completions WHERE exam_id=$1 ORDER BY version DESC LIMIT 1',[id])

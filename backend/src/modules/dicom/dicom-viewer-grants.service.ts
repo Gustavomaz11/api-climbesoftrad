@@ -86,6 +86,7 @@ export class DicomViewerGrantsService {
       .findOneBy({ tokenHash: dicomTokenHash(token) })
     if (!grant || grant.expiresAt <= new Date())
       throw new UnauthorizedException('Acesso ao visualizador expirou. Abra novamente pelo Sourad.')
+    if (grant.purpose === 'DOWNLOAD') throw new ForbiddenException('Este acesso foi emitido para download.')
     const context = await this.live.user(grant.context)
     if (grant.intakeId) {
       const snapshot = await this.hospital.require(grant.intakeId, context, grant.uploadIds)

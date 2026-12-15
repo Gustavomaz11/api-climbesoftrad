@@ -1,6 +1,8 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common'
 import { DataSource } from 'typeorm'
 import { ExamEntity } from '../../database/entities/exam.entity'
+import { isComparativeReference } from '../patients/comparative-reference'
+import { assertNotPriorExam } from '../exam-workflow/workflow-mutation-policy'
 import type { CompanyAccessContext } from '../companies/company-context.contracts'
 import { OperationalAuditService } from '../companies/operational-audit.service'
 import { WorkflowStoreService } from '../exam-workflow/workflow-store.service'
@@ -22,6 +24,7 @@ export class ReportReviewService {
       const base=await this.access.require(completionId,context,manager)
       const exam=await manager.getRepository(ExamEntity).findOne({where:{id:base.exam_id},lock:{mode:'pessimistic_write'}})
       if(!exam || exam.archivedAt || !['SIGNED','RESIGNED','REVALIDATED'].includes(exam.workflowState)) throw new ConflictException('Este laudo já está em revisão ou não está disponível para reavaliação.')
+      assertNotPriorExam({ isPriorExam: await isComparativeReference(exam.id, manager) })
       const [latest]=await manager.query<CompletedReportRow[]>('SELECT * FROM exam_report_completions WHERE exam_id=$1 ORDER BY version DESC LIMIT 1',[exam.id])
       if(latest?.id!==base.id) throw new ConflictException('Existe uma versão mais recente deste laudo.')
       const [review]=await manager.query<Array<{id:string}>>(`INSERT INTO exam_report_reviews(exam_id,base_completion_id,reason,requested_by_user_id,requested_company_id)
@@ -35,6 +38,7 @@ export class ReportReviewService {
     const reason=reportReason(dto.reason)
     return this.db.transaction(async manager=>{
       const exam=await this.workflow.exam(id,context,manager,true)
+      assertNotPriorExam(exam)
       const [base]=await manager.query<CompletedReportRow[]>('SELECT * FROM exam_report_completions WHERE exam_id=$1 ORDER BY version DESC LIMIT 1',[id])
       if(!base || base.id!==dto.completionId) throw new ConflictException('Selecione a versão atual do laudo.')
       const [doctor]=await manager.query<Array<{id:string}>>(`SELECT u.id FROM auth_users u JOIN physicians p ON p.user_id=u.id
@@ -53,6 +57,7 @@ export class ReportReviewService {
   async begin(id:string,dto:ReportRevisionDto,context:CompanyAccessContext) {
     const reason=reportReason(dto.reason)
     return this.workflow.run(id,dto.expectedVersion,context,async(exam,manager)=>{
+      assertNotPriorExam(exam)
       const [base]=await manager.query<CompletedReportRow[]>('SELECT * FROM exam_report_completions WHERE exam_id=$1 ORDER BY version DESC LIMIT 1',[id])
       if(!base || base.id!==dto.completionId || exam.archivedAt) throw new ConflictException('Confira a versão atual do laudo antes de corrigir.')
       if(!['SIGNED','RESIGNED','REVIEW','REVALIDATED'].includes(exam.workflowState) || await this.sessions.current(id,manager)) throw new ConflictException('O laudário já está aberto ou indisponível para correção.')
@@ -69,6 +74,7 @@ export class ReportReviewService {
   async revalidate(id:string,dto:ReportRevisionDto,context:CompanyAccessContext) {
     const reason=reportReason(dto.reason)
     return this.workflow.run(id,dto.expectedVersion,context,async(exam,manager)=>{
+      assertNotPriorExam(exam)
       const [base]=await manager.query<CompletedReportRow[]>('SELECT * FROM exam_report_completions WHERE exam_id=$1 ORDER BY version DESC LIMIT 1',[id])
       if(!base || base.id!==dto.completionId || exam.workflowState!=='REVIEW' || exam.archivedAt) throw new ConflictException('Não há reavaliação pendente desta versão.')
       await assertRevisionAuthorized(base,context,manager)

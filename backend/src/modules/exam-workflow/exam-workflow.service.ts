@@ -10,6 +10,7 @@ import { assertReportOwner } from '../exams/report-assignment.policy'
 import { assertRevisionAuthorized, reportReason, requireReportingDoctor } from '../exams/report-revision.policy'
 import type { CompletedReportRow } from '../exams/report-completion.contracts'
 import { ReportSessionStore } from './report-session-store.service'
+import { assertNotPriorExam } from './workflow-mutation-policy'
 
 @Injectable()
 export class ExamWorkflowService {
@@ -27,6 +28,7 @@ export class ExamWorkflowService {
       workflowState: exam.workflowState,
       workflowVersion: exam.workflowVersion,
       archivedAt: exam.archivedAt,
+      isPriorExam: exam.isPriorExam,
       reportingUserId: exam.reportingUserId,
       reportingStartedAt: exam.reportingStartedAt,
       editingUserId:session?.user_id??null,
@@ -74,6 +76,7 @@ export class ExamWorkflowService {
     this.store.permission(context, rule.permission)
     return this.store.run(id, dto.expectedVersion, context, async (exam, manager) => {
       this.store.assertMutable(exam)
+      if (action === 'START' || context.role === 'DOCTOR') assertNotPriorExam(exam)
       const [completed] = await manager.query<CompletedReportRow[]>('SELECT * FROM exam_report_completions WHERE exam_id=$1 ORDER BY version DESC LIMIT 1', [id])
       const [draft]=await manager.query<Array<{base_completion_id:string|null}>>('SELECT base_completion_id FROM exam_report_drafts WHERE exam_id=$1',[id])
       if (completed && !(action==='START' && draft?.base_completion_id===completed.id)) throw new ConflictException('Laudo assinado: esta ação exige um fluxo de correção.')

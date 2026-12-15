@@ -44,6 +44,7 @@ import { ExamReportPresenceService } from './exam-report-presence.service'
 import { ExamCommentsService } from './exam-comments.service'
 import { ExamPrescriptionsService } from './exam-prescriptions.service'
 import { ExamsService } from './exams.service'
+import { PriorExamRequestsService, RequestPriorExamsDto } from './prior-exam-requests.service'
 
 class LinkComparativeDto {
   @IsUUID() comparativeExamId: string
@@ -62,7 +63,16 @@ export class ExamsController {
     private readonly reportPresence: ExamReportPresenceService,
     private readonly comments: ExamCommentsService,
     private readonly prescriptions: ExamPrescriptionsService,
+    private readonly priorExamRequests: PriorExamRequestsService,
   ) {}
+
+  @Post(':id/prior-exam-requests')
+  @RequirePermissions('exams.view', 'comparatives.manage')
+  @ApiOperation({ summary: 'Solicita exames anteriores ao hospital de origem' })
+  requestPriorExams(@Param('id', ParseUUIDPipe) id: string, @Body() dto: RequestPriorExamsDto,
+    @Req() request: CompanyAuthenticatedRequest) {
+    return this.priorExamRequests.create(id, dto, request.auth)
+  }
 
   @Get(':id/patient-history') @RequirePermissions('exams.view', 'patients.view') historyForExam(
     @Param('id', ParseUUIDPipe) id: string,

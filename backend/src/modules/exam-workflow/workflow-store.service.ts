@@ -7,12 +7,13 @@ import {
 } from '@nestjs/common'
 import { DataSource, In, type EntityManager } from 'typeorm'
 import { ExamEntity } from '../../database/entities/exam.entity'
+import { isComparativeReference } from '../patients/comparative-reference'
 import type { OperationalAction } from '../../database/entities/operational-event.entity'
 import type { CompanyAccessContext } from '../companies/company-context.contracts'
 import { OperationalAuditService } from '../companies/operational-audit.service'
 import type { PermissionCode } from '../access-control/permission.catalog'
 import type { WorkflowState } from './workflow.contracts'
-import { assertExamOperationallyWritable } from './workflow-mutation-policy'
+import { assertExamOperationallyWritable, assertNotPriorExam } from './workflow-mutation-policy'
 import { registryAllowsState, type PhysicianRegistryProfile } from '../physicians/physician-registry.policy'
 
 @Injectable()
@@ -41,6 +42,8 @@ export class WorkflowStoreService {
       ...(lock ? { lock: { mode: 'pessimistic_write' as const } } : {}),
     })
     if (!exam) throw new NotFoundException('Exame não encontrado.')
+    // A link can commit while this transaction waits for the exam row lock.
+    if (lock) exam.isPriorExam = await isComparativeReference(id, manager)
     return exam
   }
   async run<T>(
@@ -128,6 +131,7 @@ export class WorkflowStoreService {
       const exam = await this.exam(id, context, manager, true)
       this.assertMutable(exam)
       if (context.role === 'DOCTOR') {
+        assertNotPriorExam(exam)
         const [registration] = await manager.query<Array<{ registry_profile: PhysicianRegistryProfile | null; uf: string | null }>>(
           `SELECT p.registry_profile,u.uf FROM physicians p JOIN hospital_units u ON u.id=$2 WHERE p.user_id=$1`, [context.userId, exam.unitId],
         )

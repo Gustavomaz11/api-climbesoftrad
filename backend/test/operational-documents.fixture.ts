@@ -75,6 +75,7 @@ export const createOperationalDocumentsFixture = async (providers: {objects?:R2O
       },
     ),
     readText: jest.fn((key: string) => Promise.resolve(stored.get(key)?.body.toString() ?? null)),
+    readHeader: jest.fn((key: string, bytes: number) => Promise.resolve(stored.get(key)!.body.subarray(0, bytes))),
     stat: jest.fn((key: string) =>
       Promise.resolve(
         stored.has(key)
