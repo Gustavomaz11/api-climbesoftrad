@@ -45,9 +45,16 @@ export class ReportHistoryService {
       canAuthorize:!exam.prior && central && isLatest && context.permissions.includes('reports.review.authorize')}
   }
   async activity(id:string,dto:ReportActivityDto,context:CompanyAccessContext) {
-    const row=await this.access.require(id,context)
-    await this.audit.record(context,{action:dto.activity==='PRINT_REQUESTED'?'REPORT_PRINT_REQUESTED':'REPORT_EXPORT_REQUESTED',resourceType:'exam',resourceId:row.exam_id,unitId:row.unit_id,
-      metadata:{completionId:id,version:row.version,contentHash:row.content_hash}})
+    const prescription = dto.documentKind === 'PRESCRIPTION'
+    const row = prescription ? await this.delivery.requireHospitalResult(id, context) : await this.access.require(id, context)
+    if (prescription && (!('prescription' in row) || !row.prescription))
+      throw new NotFoundException('Prescrição não encontrada neste laudo.')
+    await this.audit.record(context, {
+      action: dto.activity === 'PRINT_REQUESTED' ? 'REPORT_PRINT_REQUESTED' : 'REPORT_EXPORT_REQUESTED',
+      resourceType: 'exam', resourceId: row.exam_id, unitId: prescription ? row.origin_unit_id : row.unit_id,
+      metadata: { completionId: id, version: row.version,
+        ...(prescription ? { documentKind: 'PRESCRIPTION' } : { contentHash: row.content_hash }) },
+    })
     return {recorded:true}
   }
 }

@@ -19,6 +19,7 @@ export class ReportCloseDto {
 }
 export class ReportActivityDto {
   @IsIn(['PRINT_REQUESTED', 'EXPORT_REQUESTED']) activity: 'PRINT_REQUESTED' | 'EXPORT_REQUESTED'
+  @IsOptional() @IsIn(['REPORT', 'PRESCRIPTION']) documentKind?: 'REPORT' | 'PRESCRIPTION'
 }
 export interface ReportDraft {
   exam_id: string; content: ReportNode; content_hash: string; has_content: boolean

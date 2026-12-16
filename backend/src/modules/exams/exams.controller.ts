@@ -38,7 +38,7 @@ import { CreateExamDto } from './dto/create-exam.dto'
 import { CreateExamCommentDto } from './dto/create-exam-comment.dto'
 import { ListExamsQueryDto } from './dto/list-exams-query.dto'
 import { SaveExamReportDto } from './dto/save-exam-report.dto'
-import { SaveExamPrescriptionDto } from './dto/save-exam-prescription.dto'
+import { PrintExamPrescriptionDto, SaveExamPrescriptionDto, SignExamPrescriptionDto } from './dto/save-exam-prescription.dto'
 import { ExamReportsService } from './exam-reports.service'
 import { ExamReportPresenceService } from './exam-report-presence.service'
 import { ExamCommentsService } from './exam-comments.service'
@@ -171,13 +171,24 @@ export class ExamsController {
 
   @Put(':id/prescription/sign')
   @RequirePermissions('prescriptions.sign')
-  @ApiOperation({ summary: 'Assina a versão atual da prescrição médica' })
+  @ApiOperation({ summary: 'Assina a prescrição com a imagem confirmada pelo médico' })
   signPrescription(
     @Param('id', new ParseUUIDPipe()) examId: string,
-    @Body() dto: SaveExamPrescriptionDto,
+    @Body() dto: SignExamPrescriptionDto,
     @Req() request: CompanyAuthenticatedRequest,
   ) {
     return this.prescriptions.sign(examId, dto, request.auth)
+  }
+
+  @Post(':id/prescription/print')
+  @RequirePermissions('prescriptions.view')
+  @ApiOperation({ summary: 'Confere a assinatura e registra a impressão da prescrição' })
+  printPrescription(
+    @Param('id', new ParseUUIDPipe()) examId: string,
+    @Body() dto: PrintExamPrescriptionDto,
+    @Req() request: CompanyAuthenticatedRequest,
+  ) {
+    return this.prescriptions.recordPrint(examId, dto, request.auth)
   }
 
   @Post(':id/prescription/images')

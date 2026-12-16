@@ -1,13 +1,10 @@
-import type { Repository } from 'typeorm'
-import type { AuthUserEntity } from '../../database/entities/auth-user.entity'
+import type { EntityManager } from 'typeorm'
 import type { ExamEntity } from '../../database/entities/exam.entity'
-import type { MedicalSpecialtyEntity } from '../../database/entities/medical-specialty.entity'
-import type { PhysicianEntity } from '../../database/entities/physician.entity'
 import { companyTestContext as context } from '../../../test/company-test-context'
 import type { ExamAccessService } from './exam-access.service'
 import type { OperationalAuditService } from '../companies/operational-audit.service'
 import type { CompanyPresentationService } from '../companies/company-presentation.service'
-import { ForbiddenException } from '@nestjs/common'
+import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common'
 import { ExamPrescriptionsService } from './exam-prescriptions.service'
 import type { R2ObjectStorage } from './r2-object-storage.service'
 import type { PrescriptionProtocolsService } from '../contrast-protocols/prescription-protocols.service'
@@ -24,39 +21,29 @@ const exam = {
   modality: 'MR',
 } as ExamEntity
 
-const doctor = {
-  id: '17dba5fb-2bde-4745-a9c5-cb72deccf8f1',
-  fullName: 'Dra. Ana Oliveira',
-  role: 'DOCTOR',
-  status: 'ACTIVE',
-} as AuthUserEntity
-
+const image = {
+  id: 'a19a2fba-7cb2-40ff-b11e-315fc404fc90', dataUrl: 'data:image/png;base64,AA==',
+  sha256: 'a'.repeat(64), registeredAt: '2026-12-12T14:00:00.000Z',
+}
 const physician = {
-  userId: doctor.id,
-  name: 'Dra. Ana Oliveira',
-  specialty: {
-    id: '2bb10d41-bf14-470e-aea0-aa1ec2fb2caf',
-    name: 'Radiologia e Diagnóstico por Imagem',
-  } as MedicalSpecialtyEntity,
-  crm: 'CRM/SE 123456',
-} as PhysicianEntity
+  name: 'Dra. Ana Oliveira', specialty: 'Radiologia e Diagnóstico por Imagem',
+  crm: 'CRM/SE 123456', signature_image: image, registry_profile: null, uf: 'SE',
+}
+const content = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Prescrição de teste.' }] }] }
+const request = { content, signatureId: image.id }
 
 describe('ExamPrescriptionsService', () => {
   const findExam = jest.fn<Promise<ExamEntity | null>, [unknown]>()
-  const findUser = jest.fn<Promise<AuthUserEntity | null>, [unknown]>()
-  const findPhysician = jest.fn<Promise<PhysicianEntity | null>, [unknown]>()
+  const query = jest.fn<Promise<unknown[]>, [string, unknown[]]>()
+  const manager = { query } as unknown as EntityManager
   const readText = jest.fn<Promise<string | null>, [string]>()
   const put = jest.fn<
     Promise<void>,
     [string, { body: Buffer | string; contentType: string; cacheControl: string }]
   >()
   const signedGetUrl = jest.fn<Promise<string>, [string]>()
-  const users = { findOneBy: findUser } as unknown as Repository<AuthUserEntity>
-  const physicians = { findOne: findPhysician } as unknown as Repository<PhysicianEntity>
   const objects = { readText, put, signedGetUrl } as unknown as R2ObjectStorage
   const service = new ExamPrescriptionsService(
-    users,
-    physicians,
     objects,
     { require: findExam } as unknown as ExamAccessService,
     {
@@ -70,28 +57,27 @@ describe('ExamPrescriptionsService', () => {
         }),
     } as unknown as CompanyPresentationService,
     {} as PrescriptionProtocolsService,
-    { writable: async (_id: string, _context: unknown, operation: (exam: ExamEntity) => Promise<unknown>) => {
+    { writable: async (_id: string, _context: unknown, operation: (exam: ExamEntity, manager: EntityManager) => Promise<unknown>) => {
       const authorized = await findExam({ id: _id })
-      return operation(authorized!)
+      return operation(authorized!, manager)
     } } as WorkflowStoreService,
   )
 
   beforeEach(() => {
     jest.clearAllMocks()
     findExam.mockResolvedValue(exam)
-    findUser.mockResolvedValue(doctor)
-    findPhysician.mockResolvedValue(physician)
+    query.mockResolvedValue([physician])
     put.mockResolvedValue()
   })
 
   it('signs with the authenticated physician profile', async () => {
-    const content = { type: 'doc', content: [{ type: 'paragraph' }] }
-    const result = await service.sign(exam.id, { content }, context)
+    const result = await service.sign(exam.id, request, context)
+    expect(query).toHaveBeenCalledWith(expect.any(String), [context.userId, exam.unitId])
 
     expect(result.signature).toMatchObject({
-      userId: doctor.id,
+      userId: context.userId,
       name: physician.name,
-      specialty: physician.specialty.name,
+      specialty: physician.specialty, image,
       crm: physician.crm,
     })
     const storedInput = put.mock.calls[0]?.[1]
@@ -102,20 +88,31 @@ describe('ExamPrescriptionsService', () => {
     expect(stored.signature).toEqual(
       expect.objectContaining({
         name: physician.name,
-        specialty: physician.specialty.name,
+        specialty: physician.specialty, image,
         crm: physician.crm,
       }),
     )
   })
 
   it('rejects a signature from an administrator without a physician profile', async () => {
-    findUser.mockResolvedValue({ ...doctor, role: 'ADMIN' })
-    findPhysician.mockResolvedValue(null)
-
-    await expect(
-      service.sign(exam.id, { content: { type: 'doc' } }, context),
-    ).rejects.toBeInstanceOf(ForbiddenException)
+    await expect(service.sign(exam.id, request, { ...context, role: 'ADMIN' })).rejects.toBeInstanceOf(ForbiddenException)
     expect(put).not.toHaveBeenCalled()
+  })
+
+  it('rejects a missing profile image and a selection that was replaced before confirmation', async () => {
+    query.mockResolvedValueOnce([{ ...physician, signature_image: null }])
+    await expect(service.sign(exam.id, request, context)).rejects.toBeInstanceOf(ForbiddenException)
+    await expect(service.sign(exam.id, { ...request, signatureId: 'previous' }, context)).rejects.toBeInstanceOf(ConflictException)
+    expect(put).not.toHaveBeenCalled()
+  })
+
+  it('does not apply the current profile image to a historical prescription signed without one', async () => {
+    readText.mockResolvedValueOnce(JSON.stringify({
+      version: 1, examId: exam.id, updatedByUserId: context.userId, content,
+      signature: { userId: context.userId, signedAt: new Date().toISOString() },
+    }))
+    await expect(service.forHospitalDelivery(exam.id)).resolves.toEqual({ prescription: null, unsigned: true })
+    expect(query).not.toHaveBeenCalled()
   })
 
   it('removes the previous signature when the content is edited and saved', async () => {
@@ -125,5 +122,21 @@ describe('ExamPrescriptionsService', () => {
     const storedInput = put.mock.calls[0]?.[1]
     const stored = JSON.parse(String(storedInput?.body)) as { signature: unknown }
     expect(stored.signature).toBeNull()
+  })
+
+  it('omits empty prescriptions and never forwards another exam’s image or an unverifiable signature', async () => {
+    const saved = {
+      version: 1, examId: exam.id, updatedByUserId: context.userId,
+      signature: { userId: context.userId, signedAt: new Date().toISOString(), image },
+    }
+    readText.mockResolvedValueOnce(JSON.stringify({ ...saved, content: { type: 'doc', content: [{ type: 'paragraph' }] } }))
+    await expect(service.forHospitalDelivery(exam.id)).resolves.toEqual({ prescription: null, unsigned: false })
+    const content = { type: 'doc', content: [{ type: 'image', attrs: { storageKey: 'prescriptions/other/images/1.png' } }] }
+    readText.mockResolvedValueOnce(JSON.stringify({ ...saved, content }))
+    await expect(service.forHospitalDelivery(exam.id)).rejects.toBeInstanceOf(BadRequestException)
+    readText.mockResolvedValueOnce(JSON.stringify({ ...saved, updatedByUserId: 'another', content }))
+    await expect(service.forHospitalDelivery(exam.id)).rejects.toBeInstanceOf(ConflictException)
+    readText.mockResolvedValueOnce('{')
+    await expect(service.forHospitalDelivery(exam.id)).rejects.toBeInstanceOf(ConflictException)
   })
 })

@@ -1,24 +1,22 @@
 import {
   BadRequestException,
-  ForbiddenException,
+  ConflictException,
   Injectable,
-  NotFoundException,
   PayloadTooLargeException,
 } from '@nestjs/common'
-import { InjectRepository } from '@nestjs/typeorm'
 import { createHash, randomUUID } from 'node:crypto'
-import type { Repository } from 'typeorm'
-import { AuthUserEntity } from '../../database/entities/auth-user.entity'
 import type { ExamEntity } from '../../database/entities/exam.entity'
-import { PhysicianEntity } from '../../database/entities/physician.entity'
-import { registeredCrmForState } from '../physicians/physician-registry.policy'
+import type { PhysicianSignatureImage } from '../physicians/physician-signature.contract'
 import type { CompanyAccessContext } from '../companies/company-context.contracts'
 import type { DocumentPresentation } from '../companies/company-presentation'
 import { CompanyPresentationService } from '../companies/company-presentation.service'
 import { OperationalAuditService } from '../companies/operational-audit.service'
-import type { SaveExamPrescriptionDto } from './dto/save-exam-prescription.dto'
+import type { PrintExamPrescriptionDto, SaveExamPrescriptionDto, SignExamPrescriptionDto } from './dto/save-exam-prescription.dto'
+import { requireDocumentSigner } from './document-signer'
 import { ExamAccessService } from './exam-access.service'
 import { R2ObjectStorage } from './r2-object-storage.service'
+import { completedContent } from './completed-report-document'
+import { hasReportContent } from './report-lifecycle.contracts'
 import { assertUploadedFileSignature } from './uploaded-file-security'
 import { WorkflowStoreService } from '../exam-workflow/workflow-store.service'
 import { assertNotPriorExam } from '../exam-workflow/workflow-mutation-policy'
@@ -33,6 +31,8 @@ export interface PrescriptionNode {
 }
 
 export interface PrescriptionSignature {
+  // Earlier signatures recorded the physician's identity without a signature image.
+  image?: PhysicianSignatureImage
   userId: string
   name: string
   specialty: string
@@ -68,8 +68,6 @@ const imageExtensions: Record<string, string> = {
 @Injectable()
 export class ExamPrescriptionsService {
   constructor(
-    @InjectRepository(AuthUserEntity) private readonly users: Repository<AuthUserEntity>,
-    @InjectRepository(PhysicianEntity) private readonly physicians: Repository<PhysicianEntity>,
     private readonly objects: R2ObjectStorage,
     private readonly access: ExamAccessService,
     private readonly audit: OperationalAuditService,
@@ -80,11 +78,11 @@ export class ExamPrescriptionsService {
 
   async get(examId: string, context: CompanyAccessContext) {
     const exam = await this.access.require(examId, context)
-    const body = await this.objects.readText(prescriptionKey(examId))
+    const prescription = await this.readStored(examId)
     const current = (
       await this.presentation.current(context.companyId, exam.unitId, context.userId)
     ).effective
-    if (!body)
+    if (!prescription)
       return {
         exam: this.summary(exam),
         content: initialContent,
@@ -92,7 +90,6 @@ export class ExamPrescriptionsService {
         signature: null,
         presentation: current,
       }
-    const prescription = JSON.parse(body) as StoredPrescription
     return {
       exam: this.summary(exam),
       content: await this.hydrate(examId, prescription.content),
@@ -105,37 +102,73 @@ export class ExamPrescriptionsService {
     }
   }
 
+  private async readStored(examId: string) {
+    const body = await this.objects.readText(prescriptionKey(examId))
+    if (body === null) return null
+    let saved: StoredPrescription
+    try {
+      saved = JSON.parse(body) as StoredPrescription
+    } catch {
+      throw new ConflictException('Não foi possível conferir a prescrição deste exame.')
+    }
+    if (saved?.examId !== examId || saved.version !== 1)
+      throw new ConflictException('A prescrição não corresponde a este exame.')
+    if (saved.signature && (!saved.signature.userId || saved.signature.userId !== saved.updatedByUserId || !saved.signature.signedAt))
+      throw new ConflictException('Confira a assinatura da prescrição antes do envio.')
+    return saved
+  }
+
+  async recordPrint(examId: string, dto: PrintExamPrescriptionDto, context: CompanyAccessContext) {
+    const exam = await this.access.require(examId, context)
+    const prescription = await this.readStored(examId)
+    const signature = prescription?.signature
+    if (!prescription || dto.signatureId !== signature?.image?.id || dto.signedAt !== signature?.signedAt)
+      throw new ConflictException('A prescrição foi atualizada. Confira a assinatura antes de imprimir.')
+    await this.audit.record(context, {
+      action: 'PRESCRIPTION_PRINT_REQUESTED', resourceType: 'exam', resourceId: examId, unitId: exam.unitId,
+      metadata: { updatedAt: prescription.updatedAt, signatureId: signature?.image?.id ?? null, signedAt: signature?.signedAt ?? null },
+    })
+    return { recorded: true }
+  }
+
+  async forHospitalDelivery(examId: string) {
+    const saved = await this.readStored(examId)
+    if (!saved || !hasReportContent(saved.content)) return { prescription: null, unsigned: false }
+    if (!saved.signature?.image) return { prescription: null, unsigned: true }
+    return {
+      unsigned: false,
+      prescription: {
+        content: completedContent(saved.content, examId, 'prescriptions'),
+        signature: saved.signature,
+        presentation: saved.presentation ?? blankPresentation,
+        updatedAt: saved.updatedAt,
+      },
+    }
+  }
+
   async save(examId: string, dto: SaveExamPrescriptionDto, context: CompanyAccessContext) {
     return this.workflow.writable(examId, context, (exam) =>
       this.write(exam, dto.content, context, null, undefined, undefined, dto.protocolSelectionId),
     )
   }
 
-  async sign(examId: string, dto: SaveExamPrescriptionDto, context: CompanyAccessContext) {
-    return this.workflow.writable(examId, context, async (exam) => {
-      const user = await this.users.findOneBy({ id: context.userId, status: 'ACTIVE' })
-      if (!user) throw new NotFoundException('Usuário não encontrado.')
-      const physician = await this.physicians.findOne({
-        where: { userId: user.id },
-        relations: { specialty: true },
-      })
-      if (!physician || user.role !== 'DOCTOR')
-        throw new ForbiddenException('Somente médicos cadastrados podem assinar prescrições.')
-      const [location] = physician.registryProfile
-        ? await this.physicians.query<Array<{uf:string | null}>>('SELECT uf FROM hospital_units WHERE id=$1',[exam.unitId]) : []
+  async sign(examId: string, dto: SignExamPrescriptionDto, context: CompanyAccessContext) {
+    return this.workflow.writable(examId, context, async (exam, manager) => {
+      const physician = await requireDocumentSigner(manager, context, exam.unitId, dto.signatureId)
       const signature: PrescriptionSignature = {
-        userId: user.id,
+        userId: context.userId,
         name: physician.name,
-        specialty: physician.specialty.name,
-        crm: registeredCrmForState(physician.registryProfile, location?.uf ?? null, physician.crm),
+        specialty: physician.specialty,
+        crm: physician.crm,
+        image: physician.image,
         signedAt: new Date().toISOString(),
       }
       const presentation = (
-        await this.presentation.current(context.companyId, exam.unitId, user.id)
+        await this.presentation.current(context.companyId, exam.unitId, context.userId)
       ).effective
       return this.write(
         exam,
-        dto.content,
+        completedContent(dto.content, exam.id, 'prescriptions'),
         context,
         signature,
         presentation,
@@ -210,6 +243,7 @@ export class ExamPrescriptionsService {
         unitId: exam.unitId,
         metadata: {
           storageKey: prescriptionKey(exam.id),
+          ...(signature?.image && { signatureId: signature.image.id, signatureSha256: signature.image.sha256 }),
           payloadHash: createHash('sha256').update(JSON.stringify(prescription)).digest('hex'),
           contentHash: createHash('sha256').update(serialized).digest('hex'),
         },

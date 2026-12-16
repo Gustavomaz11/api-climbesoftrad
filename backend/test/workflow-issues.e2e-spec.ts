@@ -10,6 +10,8 @@ import { createHash } from 'node:crypto'
 import { UploadSessionEntity } from '../src/database/entities/upload-session.entity'
 import { ImageIngestionWorker } from '../src/modules/dicom/image-ingestion-worker.service'
 import { syntheticDicom } from './synthetic-documents'
+import { authenticatedTestRequest } from './authenticated-test-request'
+import { syntheticSignature } from './synthetic-signature'
 
 describe('Pending issues, recalls and cancellation (e2e)', () => {
   let f: Awaited<ReturnType<typeof createWorkflowFixture>>
@@ -50,16 +52,29 @@ describe('Pending issues, recalls and cancellation (e2e)', () => {
   })
   it('preserves the chart, blocks clinical writes and removes cancelled/archived records from active queues', async () => {
     const exam = await f.exam(), archived = await f.exam(), document = await f.upload(exam.id)
-    const content = { type: 'doc', content: [{ type: 'paragraph' }] }
-    await f.api('put', `/exams/${exam.id}/report`).send({ content }).expect(200)
-    await f.api('put', `/exams/${exam.id}/report/presence/${randomUUID()}`).expect(200)
+    const { initialPassword } = responseBody<{ initialPassword: string }>(await f.api('post', '/physicians')
+      .send({ email: 'doctor-cancel@integration.test', name: 'Médico sintético', crm: '87654/SE', allUnits: true }).expect(201))
+    const doctor = await authenticatedTestRequest(f.server, '87654/SE', initialPassword)
+    await doctor('put', '/auth/password').send({ currentPassword: initialPassword, newPassword: 'Senha sintética de cancelamento 2026!' }).expect(200)
+    const { signature } = responseBody<{ signature: { id: string } }>(await doctor('post', '/physicians/me/signature')
+      .attach('signature', await syntheticSignature(), { filename: 'signature.png', contentType: 'image/png' }).expect(200))
+    await f.act(exam.id, 'check', 201, { items: [{ item: 'ORDER', confirmed: true }] })
+    await f.act(exam.id, 'release')
+    await doctor('post', `/exams/${exam.id}/workflow/start`)
+      .send({ expectedVersion: (await f.current(exam.id)).exam.workflowVersion, reason: 'Elaboração do laudo' }).expect(201)
+    const content = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Texto de teste.' }] }] }
+    const clientId = randomUUID()
+    await doctor('put', `/exams/${exam.id}/report/presence/${clientId}`).expect(200)
+    await doctor('put', `/exams/${exam.id}/report`).send({ content, clientId }).expect(200)
+    await f.act(exam.id, 'cancel', 409)
+    await doctor('post', `/exams/${exam.id}/report/session/close`).send({ clientId }).expect(201)
     await f.act(exam.id, 'cancel')
-    await f.api('put', `/exams/${exam.id}/report`).send({ content }).expect(409)
-    await f.api('put', `/exams/${exam.id}/prescription`).send({ content }).expect(409)
-    await f.api('put', `/exams/${exam.id}/prescription/sign`).send({ content }).expect(409)
-    await f.api('put', `/exams/${exam.id}/report/presence/${randomUUID()}`).expect(409)
+    await doctor('put', `/exams/${exam.id}/report`).send({ content, clientId }).expect(409)
+    await doctor('put', `/exams/${exam.id}/prescription`).send({ content }).expect(409)
+    await doctor('put', `/exams/${exam.id}/prescription/sign`).send({ content, signatureId: signature.id }).expect(409)
+    await doctor('put', `/exams/${exam.id}/report/presence/${clientId}`).expect(409)
     await f.api('post', `/exams/${exam.id}/attachments`).field('category','ORDER').attach('file', Buffer.from('bad'), { filename:'bad.pdf',contentType:'application/pdf' }).expect(409)
-    await f.api('get', `/exams/${exam.id}/report`).expect(200)
+    expect(responseBody<{ content: unknown }>(await doctor('get', `/exams/${exam.id}/report`).expect(200)).content).toEqual(content)
     expect(responseBody<Array<{ id: string }>>(await f.api('get', `/exams/${exam.id}/attachments`).expect(200))).toEqual(expect.arrayContaining([expect.objectContaining({ id: document.id })]))
     expect(await f.database.query<unknown[]>('SELECT * FROM exam_report_presences WHERE exam_id=$1', [exam.id])).toEqual([])
     await f.act(archived.id, 'archive')

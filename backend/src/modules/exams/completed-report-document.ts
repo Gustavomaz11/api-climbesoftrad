@@ -3,28 +3,34 @@ import type { ReportNode } from './exam-reports.service'
 import type { R2ExamReportStorage } from './r2-exam-report-storage.service'
 
 // Preserve report formatting, but never snapshot expiring URLs or external images.
-export const completedContent = (content: ReportNode, examId: string): ReportNode => {
-  let nodes = 0, text = ''
+export const completedContent = (content: ReportNode, examId: string, folder: 'reports' | 'prescriptions' = 'reports'): ReportNode => {
+  let nodes = 0, hasText = false, hasImage = false
+  const label = folder === 'reports' ? 'do laudo' : 'da prescrição'
+  const imageKey = new RegExp(`^${folder}/${examId}/images/[a-f0-9-]+\\.(png|jpg|gif|webp)$`)
   const visit = (node: ReportNode, depth: number): ReportNode => {
     if (++nodes > 20000 || depth > 50 || !node || typeof node !== 'object')
-      throw new BadRequestException('Estrutura do laudo inválida.')
-    if (typeof node.text === 'string') text += node.text
+      throw new BadRequestException(`Estrutura ${label} inválida.`)
+    if (typeof node.text === 'string' && node.text.trim()) hasText = true
     const result = { ...node }
     if (node.type === 'image') {
       const key = node.attrs?.storageKey
-      if (typeof key !== 'string' || !new RegExp(`^reports/${examId}/images/[a-f0-9-]+\\.(png|jpg|gif|webp)$`).test(key))
-        throw new BadRequestException('Utilize somente imagens anexadas a este laudo.')
+      if (typeof key !== 'string' || !imageKey.test(key))
+        throw new BadRequestException(folder === 'reports'
+          ? 'Utilize somente imagens anexadas a este laudo.'
+          : 'Utilize somente imagens anexadas a esta prescrição.')
+      hasImage = true
       result.attrs = { ...node.attrs }
       delete result.attrs.src
     }
     if (node.content) {
-      if (!Array.isArray(node.content)) throw new BadRequestException('Estrutura do laudo inválida.')
+      if (!Array.isArray(node.content)) throw new BadRequestException(`Estrutura ${label} inválida.`)
       result.content = node.content.map(child => visit(child, depth + 1))
     }
     return result
   }
   const result = visit(content, 0)
-  if (content.type !== 'doc' || !text.trim()) throw new BadRequestException('Preencha o texto do laudo antes de finalizar.')
+  if (content.type !== 'doc' || (!hasText && !(folder === 'prescriptions' && hasImage)))
+    throw new BadRequestException(`Preencha o texto ${label} antes de finalizar.`)
   return result
 }
 

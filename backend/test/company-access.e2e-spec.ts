@@ -242,7 +242,8 @@ describe('Companies and unit isolation (e2e)', () => {
       await api('get', '/exams/' + examB + suffix).expect(404)
     for (const suffix of ['/report', '/prescription', '/prescription/sign'])
       await api('put', '/exams/' + examB + suffix)
-        .send({ content,...(suffix==='/report'?{clientId:randomUUID()}:{}) })
+        .send({ content, ...(suffix === '/report' ? { clientId: randomUUID() } : {}),
+          ...(suffix === '/prescription/sign' ? { signatureId: randomUUID() } : {}) })
         .expect(404)
     await api('put', '/exams/' + examB + '/report/presence/' + randomUUID()).expect(404)
     await api('post', '/exams/' + examB + '/comments')
@@ -459,11 +460,11 @@ describe('Companies and unit isolation (e2e)', () => {
     if (!identity) throw new Error('Identidade médica de teste ausente.')
     const token = await login(identity.username, physician.initialPassword ?? '')
     await changeInitialPassword(token, physician.initialPassword ?? '')
-    await api('post', '/physicians/me/signature', token)
-      .attach('signature', await syntheticSignature(), { filename: 'signature.png', contentType: 'image/png' }).expect(200)
+    const { signature } = bodyAs<{ signature: { id: string } }>(await api('post', '/physicians/me/signature', token)
+      .attach('signature', await syntheticSignature(), { filename: 'signature.png', contentType: 'image/png' }).expect(200))
     const signed = bodyAs<{ presentation: object }>(
       await api('put', '/exams/' + examA + '/prescription/sign', token)
-        .send({ content })
+        .send({ content, signatureId: signature.id })
         .expect(200),
     )
     await api('put', '/company-settings')

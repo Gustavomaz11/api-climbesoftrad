@@ -42,13 +42,14 @@ describe('Doctor completion and explicit return to the origin hospital', () => {
     storage.onApplicationShutdown()
     storage.storage.clear()
   })
-  const prepared = async (originUnit?: string) => {
+  const prepared = async (originUnit?: string, beforePrepare?: (id: string) => Promise<void>, originCompany = initialCompanyId) => {
     const exam = await f.exam()
+    await beforePrepare?.(exam.id)
     await f.prepare(exam.id)
     await doctor('post', `/exams/${exam.id}/workflow/start`).send({ expectedVersion: (await f.current(exam.id)).exam.workflowVersion, reason: 'Médico iniciou a elaboração' }).expect(201)
     await doctor('put', `/exams/${exam.id}/report/presence/${clientId}`).expect(200)
     await f.database.query(`INSERT INTO hospital_intakes(company_id,unit_id,study_uid,identity_hash,status,exam_id,recipient_company_id,recipient_unit_id)
-      VALUES($1,$2,$3,$4,'SUBMITTED',$5,$1,$6)`, [initialCompanyId, originUnit ?? f.unit, 'qa.' + randomUUID(), randomUUID(), exam.id, f.unit])
+      VALUES($1,$2,$3,$4,'SUBMITTED',$5,$7,$6)`, [originCompany, originUnit ?? f.unit, 'qa.' + randomUUID(), randomUUID(), exam.id, f.unit, initialCompanyId])
     return exam.id
   }
   const finalize = async (id: string) => {
@@ -236,6 +237,110 @@ describe('Doctor completion and explicit return to the origin hospital', () => {
     expect(events).toEqual(expect.arrayContaining([{ action: 'REPORT_FINALIZED', count: 1 }, { action: 'REPORT_DELIVERED', count: 1 }]))
     await expect(f.database.query('UPDATE exam_report_completions SET snapshot=$2 WHERE id=$1', [completed.id, '{}'])).rejects.toThrow()
   })
+  it('delivers only the doctor’s current attachments and signed prescription with that specific version', async () => {
+    const pdf = await syntheticPdf()
+    let attachmentId = ''
+    const id = await prepared(undefined, async examId => {
+      const upload = () => doctor('post', `/exams/${examId}/attachments`).field('category', 'QUESTIONNAIRE')
+      const original = responseBody<{ id: string }>(await upload()
+        .attach('file', pdf, { filename: 'antigo.pdf', contentType: 'application/pdf' }).expect(201))
+      attachmentId = responseBody<{ id: string }>(await upload().field('replacesId', original.id)
+        .field('expectedVersion', '1').field('reason', 'Correção do documento')
+        .attach('file', pdf, { filename: 'anexo.pdf', contentType: 'application/pdf' }).expect(201)).id
+    })
+    const prescription = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Prescrição sintética.' }] }] }
+    await doctor('put', `/exams/${id}/prescription/sign`).send({ content: prescription, signatureId }).expect(200)
+    const completed = responseBody<{ id: string }>(await finalize(id))
+    const result = `/hospital/results/${completed.id}`
+    const file = `${result}/attachments/${attachmentId}/access`
+    const send = () => doctor('post', `/exams/${id}/report/send`).send({ completionId: completed.id })
+    await doctor('get', `/exams/${id}/report/delivery-preview`).set('X-Portal-Kind', 'sourad')
+      .expect(200, { attachmentCount: 1, hasPrescription: true, unsignedPrescription: false })
+    await hospital('get', file).expect(404)
+    await send().expect(201)
+    f.stored.delete(`prescriptions/${id}/prescription.json`)
+    await send().expect(201)
+    expect(responseBody<unknown[]>(await hospital('get', '/hospital/results').expect(200))).toContainEqual(
+      expect.objectContaining({ id: completed.id, hasPrescription: true, attachmentCount: 1 }))
+    const received = responseBody<{ attachments: unknown[] }>(await hospital('get', result).expect(200))
+    expect(received).toMatchObject({ content, prescription: { content: prescription, signature: { crm: '87654/SE' } } })
+    expect(received.attachments).toEqual([{ id: attachmentId, name: 'anexo.pdf', contentType: 'application/pdf',
+      category: 'QUESTIONNAIRE', sizeBytes: pdf.length }])
+    await hospital('post', `/report-versions/${completed.id}/activity`).set('X-Portal-Kind', 'hospital')
+      .send({ activity: 'PRINT_REQUESTED', documentKind: 'PRESCRIPTION' }).expect(201)
+    const printEvents = await f.database.query<Array<{ kind: string }>>(`SELECT metadata->>'documentKind' AS kind FROM operational_events
+      WHERE action='REPORT_PRINT_REQUESTED' AND resource_id=$1`, [id])
+    expect(printEvents).toEqual([{ kind: 'PRESCRIPTION' }])
+    const access = responseBody<{ url: string }>(await hospital('get', file).set('X-Portal-Kind', 'hospital').expect(200))
+    expect(access.url).toContain('https://storage.example.test/')
+    await f.api('get', file).set('X-Unit-Id', f.secondUnit).expect(404)
+    await f.api('get', file).set('X-Portal-Kind', 'sourad').expect(403)
+    const others = await f.database.query<Array<{ id: string }>>(
+      'SELECT id FROM exam_attachments WHERE exam_id=$1 AND id<>$2', [id, attachmentId])
+    expect(others).toHaveLength(2)
+    for (const other of others) await hospital('get', `${result}/attachments/${other.id}/access`).expect(404)
+    f.stored.delete(new URL(access.url).pathname.slice(1))
+    await hospital('get', file).expect(409)
+    await expect(f.database.query('UPDATE exam_report_delivery_documents SET prescription=NULL WHERE completion_id=$1',
+      [completed.id])).rejects.toThrow()
+  })
+  it('warns the sender about unsigned prescriptions and keeps drafts and administrative uploads private', async () => {
+    const id = await prepared()
+    await doctor('put', `/exams/${id}/prescription`).send({ content }).expect(200)
+    const completed = responseBody<{ id: string }>(await finalize(id))
+    await doctor('get', `/exams/${id}/report/delivery-preview`)
+      .expect(200, { attachmentCount: 0, hasPrescription: false, unsignedPrescription: true })
+    await doctor('post', `/exams/${id}/report/send`).send({ completionId: completed.id }).expect(201)
+    expect(responseBody<unknown>(await hospital('get', `/hospital/results/${completed.id}`).expect(200)))
+      .toMatchObject({ content, prescription: null, attachments: [] })
+    await hospital('post', `/report-versions/${completed.id}/activity`)
+      .send({ activity: 'PRINT_REQUESTED', documentKind: 'PRESCRIPTION' }).expect(404)
+  })
+  it('never marks the report as sent if the prescription cannot be verified and allows retry', async () => {
+    const id = await prepared()
+    const completed = responseBody<{ id: string }>(await finalize(id))
+    const key = `prescriptions/${id}/prescription.json`
+    const send = () => doctor('post', `/exams/${id}/report/send`).send({ completionId: completed.id })
+    f.stored.set(key, { body: Buffer.from(JSON.stringify({ version: 1, examId: randomUUID(), content })) })
+    await send().expect(409)
+    await hospital('get', `/hospital/results/${completed.id}`).expect(404)
+    expect(await f.database.query('SELECT completion_id FROM exam_report_delivery_documents WHERE completion_id=$1',
+      [completed.id])).toEqual([])
+    f.stored.delete(key)
+    await send().expect(201)
+  })
+  it('allows the sending hospital in a different company to view only its own delivered files', async () => {
+    const origin = responseBody<{ id: string }>(await f.api('post', '/companies')
+      .send({ name: 'Hospital externo de resultados' }).expect(201))
+    const unit = responseBody<{ id: string }>(await f.api('post', '/hospital-units', origin.id)
+      .send({ name: 'Unidade externa de resultados' }).expect(201))
+    const id = await prepared(unit.id, async examId => {
+      await doctor('post', `/exams/${examId}/attachments`).field('category', 'QUESTIONNAIRE')
+        .attach('file', await syntheticPdf(), { filename: 'externo.pdf', contentType: 'application/pdf' }).expect(201)
+    }, origin.id)
+    await doctor('put', `/exams/${id}/prescription/sign`).send({ content, signatureId }).expect(200)
+    const { id: completionId } = responseBody<{ id: string }>(await finalize(id))
+    await doctor('post', `/exams/${id}/report/send`).send({ completionId }).expect(201)
+    const route = `/hospital/results/${completionId}`
+    const read = (path: string) => f.api('get', path, origin.id).set('X-Unit-Id', unit.id).set('X-Portal-Kind', 'hospital')
+    const result = responseBody<{ attachments: Array<{ id: string }> }>(await read(route).expect(200))
+    expect(result).toMatchObject({ prescription: { content }, attachments: [{ name: 'externo.pdf' }] })
+    const file = `${route}/attachments/${result.attachments[0]!.id}/access`
+    await read(file).expect(200)
+    await hospital('get', route).expect(404)
+    await hospital('get', file).expect(404)
+  })
+  it('keeps deliveries made before the migration report-only, including on a repeated send', async () => {
+    const id = await prepared()
+    await doctor('put', `/exams/${id}/prescription/sign`).send({ content, signatureId }).expect(200)
+    const { id: completionId } = responseBody<{ id: string }>(await finalize(id))
+    await f.database.query('UPDATE exam_report_completions SET sent_at=now(),sent_by_user_id=$2 WHERE id=$1', [completionId, doctorId])
+    await doctor('post', `/exams/${id}/report/send`).send({ completionId }).expect(201)
+    expect(responseBody<unknown>(await hospital('get', `/hospital/results/${completionId}`).expect(200)))
+      .toMatchObject({ content, prescription: null, attachments: [] })
+    expect(responseBody<unknown[]>(await hospital('get', '/hospital/results').expect(200)))
+      .toContainEqual(expect.objectContaining({ id: completionId, attachmentCount: 0, hasPrescription: false }))
+  })
   it('rejects empty or stale documents and returns no completion on failure', async () => {
     const id = await prepared()
     await doctor('put', `/exams/${id}/report`).send({ clientId,content: { type: 'doc', content: [{ type: 'paragraph' }] } }).expect(200)
@@ -247,19 +352,37 @@ describe('Doctor completion and explicit return to the origin hospital', () => {
   })
   it('requires explicit signature selection and preserves its image after a subsequent replacement', async () => {
     const id = await prepared()
+    const sign = () => doctor('put', `/exams/${id}/prescription/sign`).set('X-Portal-Kind', 'sourad')
+    await sign().send({ content }).expect(400)
+    await sign().send({ content, signatureId: secondSignatureId }).expect(409)
+    await sign().send({ content: { type: 'doc' }, signatureId }).expect(400)
+    expect(f.stored.has(`prescriptions/${id}/prescription.json`)).toBe(false)
+    const signed = responseBody<{ signature: { image: unknown; signedAt: string } }>(await sign().send({ content, signatureId }).expect(200))
     const saved = responseBody<{ contentHash: string }>(await doctor('put', `/exams/${id}/report`).send({ clientId,content }).expect(200))
     const dto = { clientId,expectedVersion: (await f.current(id)).exam.workflowVersion, contentHash: saved.contentHash }
     await doctor('post', `/exams/${id}/report/finalize`).send(dto).expect(400)
     await doctor('post', `/exams/${id}/report/finalize`).send({ ...dto, signatureId: randomUUID() }).expect(409)
     const finished = responseBody<{ id: string; signature: { id: string; dataUrl: string; sha256: string } }>(await finalize(id).then(response => { expect(response.status).toBe(201); return response }))
     expect(finished.signature.id).toBe(signatureId)
+    expect(signed.signature.image).toEqual(finished.signature)
     const replacement = responseBody<{ signature: { id: string; sha256: string } }>(await doctor('post', '/physicians/me/signature').attach('signature', await syntheticSignature(2), { filename: 'new-signature.png', contentType: 'image/png' }).expect(200))
     signatureId = replacement.signature.id
     expect(replacement.signature.sha256).not.toBe(finished.signature.sha256)
     const preserved = responseBody<{ signature: unknown }>(await doctor('get', `/exams/${id}/report/completion`).expect(200))
     expect(preserved.signature).toEqual(finished.signature)
+    const prescription = responseBody<{ signature: unknown }>(await doctor('get', `/exams/${id}/prescription`).expect(200))
+    expect(prescription.signature).toEqual(signed.signature)
+    const print = () => doctor('post', `/exams/${id}/prescription/print`).set('X-Portal-Kind', 'sourad')
+    await print().send({ signedAt: signed.signature.signedAt, signatureId: replacement.signature.id }).expect(409)
+    await print().send({ signedAt: signed.signature.signedAt, signatureId: finished.signature.id }).expect(201)
+    const events = await f.database.query<Array<{ id: string }>>(
+      "SELECT metadata->>'signatureId' AS id FROM operational_events WHERE resource_id=$1 AND action='PRESCRIPTION_PRINT_REQUESTED'", [id])
+    expect(events).toEqual([{ id: finished.signature.id }])
     await f.api('post', `/exams/${id}/report/send`).send({ completionId: finished.id }).expect(201)
-    expect(responseBody<{ signature: unknown }>(await hospital('get', `/hospital/results/${finished.id}`).expect(200)).signature).toEqual(finished.signature)
+    const result = responseBody<{ signature: unknown; prescription: { signature: unknown } }>(
+      await hospital('get', `/hospital/results/${finished.id}`).expect(200))
+    expect(result.signature).toEqual(finished.signature)
+    expect(result.prescription.signature).toEqual(signed.signature)
   })
   it('preserves origin hospital isolation for list and direct document access', async () => {
     const id = await prepared(f.secondUnit)
@@ -429,6 +552,10 @@ describe('Doctor completion and explicit return to the origin hospital', () => {
     await f.api('post',`/exams/${id}/report/authorize`).send({completionId:first.id,physicianUserId:second!.user_id,reason:'Gerência autoriza médico substituto para esta versão'}).expect(201)
     // The original signer makes version 2; the grant for version 1 must not authorize version 2.
     await doctor('post',`/exams/${id}/report/revise`).send(await revisionDto(id,first.id)).expect(201)
+    const image = responseBody<{ storageKey: string }>(await doctor('post', `/exams/${id}/prescription/images`)
+      .attach('file', await syntheticSignature(), { filename: 'prescricao.png', contentType: 'image/png' }).expect(201))
+    const imageDoc = { type: 'doc', content: [{ type: 'image', attrs: { storageKey: image.storageKey, src: 'expired' } }] }
+    await doctor('put', `/exams/${id}/prescription/sign`).send({ content: imageDoc, signatureId }).expect(200)
     await doctor('put',`/exams/${id}/report/presence/${clientId}`).expect(200)
     const saved=responseBody<{contentHash:string}>(await doctor('put',`/exams/${id}/report`).send({clientId,content:corrected}).expect(200))
     const secondVersion=responseBody<{id:string;version:number}>(await doctor('post',`/exams/${id}/report/finalize`).send({clientId,signatureId,expectedVersion:(await f.current(id)).exam.workflowVersion,contentHash:saved.contentHash}).expect(201))
@@ -442,6 +569,13 @@ describe('Doctor completion and explicit return to the origin hospital', () => {
     expect(before.find(row=>row.examId===id)?.id).toBe(first.id)
     await f.api('post',`/exams/${id}/report/send`).send({completionId:first.id}).expect(409)
     await f.api('post',`/exams/${id}/report/send`).send({completionId:secondVersion.id}).expect(201)
+    expect(responseBody<unknown>(await hospital('get', `/hospital/results/${first.id}`).expect(200)))
+      .toMatchObject({ prescription: null })
+    expect(responseBody<unknown>(await hospital('get', `/hospital/results/${secondVersion.id}`).expect(200)))
+      .toMatchObject({ prescription: { content: { content: [{ attrs: { src: 'https://storage.example.test/' + image.storageKey } }] } } })
+    const [copy] = await f.database.query<Array<{ attrs: unknown }>>(`SELECT prescription #> '{content,content,0,attrs}'
+      AS attrs FROM exam_report_delivery_documents WHERE completion_id=$1`, [secondVersion.id])
+    expect(copy?.attrs).toEqual({ storageKey: image.storageKey })
     expect(responseBody<Array<{examId:string;id:string}>>(await hospital('get','/hospital/results').expect(200)).find(row=>row.examId===id)?.id).toBe(secondVersion.id)
     const historical=responseBody<{signature:unknown}>(await hospital('get',`/report-versions/${first.id}`).expect(200))
     expect(historical.signature).toEqual(first.signature)

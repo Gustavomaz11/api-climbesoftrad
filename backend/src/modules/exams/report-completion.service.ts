@@ -4,7 +4,7 @@ import { DataSource } from 'typeorm'
 import type { CompanyAccessContext } from '../companies/company-context.contracts'
 import { CompanyPresentationService } from '../companies/company-presentation.service'
 import { WorkflowStoreService } from '../exam-workflow/workflow-store.service'
-import { registeredCrmForState, registryAllowsState, type PhysicianRegistryProfile } from '../physicians/physician-registry.policy'
+import { requireDocumentSigner } from './document-signer'
 import { completedContent } from './completed-report-document'
 import type { CompletedReportRow, CompletedSnapshot, FinalizeReportDto } from './report-completion.contracts'
 import { ReportDeliveryService } from './report-delivery.service'
@@ -13,7 +13,6 @@ import { assertReportEditing } from './report-assignment.policy'
 import { ReportDraftStore, reportContentHash } from './report-draft-store.service'
 import { ReportSessionStore } from '../exam-workflow/report-session-store.service'
 import { assertRevisionAuthorized, reportReason } from './report-revision.policy'
-import type { PhysicianSignatureImage } from '../physicians/physician-signature.contract'
 
 @Injectable()
 export class ReportCompletionService {
@@ -43,12 +42,7 @@ export class ReportCompletionService {
       if (exam.workflowVersion !== dto.expectedVersion || exam.workflowState !== 'IN_PROGRESS')
         throw new ConflictException('Inicie a elaboração e atualize o exame antes de finalizar.')
       await assertHospitalOriginReceived(id, manager)
-      const [physician] = await manager.query<Array<{ name: string; crm: string; signature_image: PhysicianSignatureImage | null; registry_profile: PhysicianRegistryProfile | null; uf: string | null; unit: string; active: boolean }>>(
-        'SELECT p.name,p.crm,p.signature_image,p.registry_profile,u.uf,u.name AS unit,u.active FROM physicians p JOIN hospital_units u ON u.id=$2 WHERE p.user_id=$1 FOR SHARE OF p', [context.userId, exam.unitId])
-      if (!physician?.active || !registryAllowsState(physician.registry_profile, physician.uf))
-        throw new ForbiddenException('Médico sem cadastro ou inscrição regular para esta unidade.')
-      if (!physician.signature_image) throw new ForbiddenException('Cadastre a imagem da sua assinatura antes de finalizar.')
-      if (physician.signature_image.id !== dto.signatureId) throw new ConflictException('Sua assinatura foi atualizada. Confira a imagem atual antes de assinar o laudo.')
+      const physician = await requireDocumentSigner(manager, context, exam.unitId, dto.signatureId)
       if (draft.content_hash !== dto.contentHash)
         throw new ConflictException('O rascunho foi alterado. Salve e confira a versão atual antes de finalizar.')
       const origins = await manager.query<Array<{ company_id: string; unit_id: string; name: string }>>(
@@ -58,12 +52,12 @@ export class ReportCompletionService {
       const version=(existing?.version??0)+1
       const revisionReason=existing ? reportReason(draft.revision_reason??'') : null
       const snapshot: CompletedSnapshot = {
-        signature: physician.signature_image,
+        signature: physician.image,
         evidenceVersion: exam.evidenceVersion,
         content: completedContent(draft.content, id),
         presentation: (await this.presentation.current(context.companyId, exam.unitId, context.userId)).effective,
         exam: { id, companyId: exam.companyId, unitId: exam.unitId, unit: physician.unit, patientName: exam.patientName, birthDate: exam.birthDate, studyDescription: exam.studyDescription, performedAt: exam.performedAt.toISOString(), modality: exam.modality },
-        physician: { name: physician.name, crm: registeredCrmForState(physician.registry_profile, physician.uf, physician.crm) },
+        physician: { name: physician.name, crm: physician.crm },
         originUnitName: origins[0]?.name ?? null,
         previousVersionId:existing?.id??null,
         revisionReason,
@@ -75,7 +69,7 @@ export class ReportCompletionService {
       await manager.query('DELETE FROM exam_report_sessions WHERE exam_id=$1',[id])
       await manager.query(`UPDATE exam_report_reviews SET status='RESIGNED',resolved_at=now(),resolved_by_user_id=$2,resolution_reason=$3,resulting_completion_id=$4
         WHERE exam_id=$1 AND resolved_at IS NULL`,[id,context.userId,revisionReason??'Laudo assinado',completed!.id])
-      await this.workflow.change(exam, existing?'RESIGNED':'SIGNED', existing?'REPORT_RESIGNED':'REPORT_FINALIZED', revisionReason??'Laudo assinado com imagem e finalizado pelo médico', context, manager, { completionId: completed!.id, contentHash, signatureId: dto.signatureId, signatureSha256: physician.signature_image.sha256,version,previousVersionId:existing?.id??null })
+      await this.workflow.change(exam, existing?'RESIGNED':'SIGNED', existing?'REPORT_RESIGNED':'REPORT_FINALIZED', revisionReason??'Laudo assinado com imagem e finalizado pelo médico', context, manager, { completionId: completed!.id, contentHash, signatureId: dto.signatureId, signatureSha256: physician.image.sha256,version,previousVersionId:existing?.id??null })
       return completed!
     })
     return this.delivery.document(row)

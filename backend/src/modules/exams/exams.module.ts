@@ -28,6 +28,7 @@ import { R2ObjectStorage } from './r2-object-storage.service'
 import { ReportCompletionController, HospitalResultsController } from './report-completion.controller'
 import { ReportCompletionService } from './report-completion.service'
 import { ReportDeliveryService } from './report-delivery.service'
+import { ReportDeliveryDocumentsService } from './report-delivery-documents.service'
 import { ReportDraftStore } from './report-draft-store.service'
 import { ReportVersionAccess } from './report-version-access.service'
 import { ReportReviewService } from './report-review.service'
@@ -68,6 +69,7 @@ import { ReportLifecycleController } from './report-lifecycle.controller'
     R2ExamReportStorage,
     ReportCompletionService,
     ReportDeliveryService,
+    ReportDeliveryDocumentsService,
   ],
   exports: [ExamsService, R2ObjectStorage],
 })
