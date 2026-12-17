@@ -98,7 +98,7 @@ export class ReportDeliveryDocumentsService {
     const access = await this.audit.external(context, {
       action: 'EXAM_ATTACHMENT_ACCESSED', resourceType: 'report', resourceId: row.id, unitId: row.origin_unit_id,
       metadata: { examId: row.exam_id, attachmentId: id, version: row.version, expiresIn },
-    }, () => hospitalFileAccess(this.objects, object, expiresIn))
+    }, () => hospitalFileAccess(this.objects, object, expiresIn, row.snapshot.exam.patientName))
     return { id, name: file.name, sizeBytes: file.sizeBytes, ...access,
       expiresAt: new Date(Date.now() + expiresIn * 1000) }
   }

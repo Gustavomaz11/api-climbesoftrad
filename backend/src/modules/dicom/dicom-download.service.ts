@@ -84,7 +84,8 @@ export class DicomDownloadService {
         return { studyUid: tags.studyUid, seriesUid: tags.seriesUid, instanceUid: tags.instanceUid,
           storageKey: file.storageKey, sizeBytes: file.sizeBytes, sha256: file.sha256 }
       })
-      if (await streamDicomZip(entries, response, key => this.storage.stream(key)))
+      const patientName = intake.submittedFields?.patientName || intake.fields.patientName
+      if (await streamDicomZip(entries, response, patientName, key => this.storage.stream(key)))
         await this.audit.record(context, { action: 'DICOM_DOWNLOAD_DELIVERED', resourceType: 'hospital-intake',
           resourceId: intake.id, unitId: intake.unitId, metadata: { instanceCount: entries.length } })
       return
@@ -97,8 +98,10 @@ export class DicomDownloadService {
     const studies = await this.database
       .getRepository(DicomStudyEntity)
       .findBy({ id: In(grant.studyIds), companyId: context.companyId })
-    if (!studies.length || studies.length !== grant.studyIds.length) throw new NotFoundException('Estudo indisponível.')
-    for (const study of studies) await this.access.require(study.examId, context)
+    const examId = studies[0]?.examId
+    if (!examId || studies.length !== grant.studyIds.length || studies.some(study => study.examId !== examId))
+      throw new NotFoundException('Estudo indisponível.')
+    const exam = await this.access.require(examId, context)
     const entries = await this.database.query<DicomZipFile[]>(`
       SELECT s.study_uid AS "studyUid", series.series_uid AS "seriesUid", i.instance_uid AS "instanceUid",
         o.storage_key AS "storageKey", o.sha256, o.size_bytes AS "sizeBytes"
@@ -109,12 +112,12 @@ export class DicomDownloadService {
       [grant.studyIds, context.companyId])
     if (!entries.length) throw new NotFoundException('Sem imagens para baixar.')
     if (entries.some(entry => !entry.storageKey || !entry.seriesUid)) throw new NotFoundException('Arquivos requerem recuperação.')
-    if (!(await streamDicomZip(entries, response, key => this.storage.stream(key)))) return
+    if (!(await streamDicomZip(entries, response, exam.patientName, key => this.storage.stream(key)))) return
     await this.audit.record(context, {
       action: 'DICOM_DOWNLOAD_DELIVERED',
       resourceType: 'exam',
-      resourceId: studies[0]!.examId,
-      unitId: studies[0]!.unitId,
+      resourceId: exam.id,
+      unitId: exam.unitId,
       metadata: { instanceCount: entries.length },
     })
   }

@@ -201,6 +201,12 @@ describe('Hospital review before delivery to SouRad (e2e)', () => {
     let draft = removed
     for (const document of documentsToSend) {
       draft = responseBody<State>(await upload(document.name, document.bytes, draft.version).expect(201))
+      if (document.name.endsWith('.dcm')) {
+        expect(f.storage.put.mock.lastCall?.[1]).toHaveProperty('contentDisposition', 'attachment; filename="TESTE_PACIENTE.dcm"')
+        const attachment = draft.attachments.find(item => item.name === document.name)!
+        const result = await f.api('get', route + '/' + attachment.id + '/access').expect(200)
+        expect(result.body).toMatchObject({ downloadName: 'TESTE_PACIENTE.dcm' })
+      }
     }
     const names = [file!.name, ...documentsToSend.map(document => document.name)].sort()
     expect(draft.attachments.map(item => item.name).sort()).toEqual(names)

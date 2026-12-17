@@ -81,7 +81,7 @@ export class ExamAttachmentReaderService {
         metadata: { attachmentId: id, version: record.version, expiresIn },
       },
       async () => record.category === 'HOSPITAL'
-        ? hospitalFileAccess(this.objects, record.object, expiresIn)
+        ? hospitalFileAccess(this.objects, record.object, expiresIn, exam.patientName)
         : { url: await this.objects.signedGetUrl(record.object.storageKey, expiresIn), contentType: record.object.contentType },
     )
     return {

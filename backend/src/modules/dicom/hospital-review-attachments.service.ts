@@ -14,6 +14,7 @@ import { hospitalFileType } from '../exams/uploaded-file-security'
 import { R2ObjectStorage } from '../exams/r2-object-storage.service'
 import { assertHospitalDraft, HospitalIntakeAccessService } from './hospital-intake-access.service'
 import { HospitalReceiptService } from './hospital-receipt.service'
+import { dicomAttachmentExtension, dicomDisposition } from './dicom-download-name'
 import { assertExamOperationallyWritable, assertNotPriorExam } from '../exam-workflow/workflow-mutation-policy'
 
 @Injectable()
@@ -90,9 +91,12 @@ export class HospitalReviewAttachmentsService {
     try {
       const encoded = encodeURIComponent(name).replace(/['()*]/g, char => '%' + char.charCodeAt(0).toString(16))
       const disposition = hospitalPreviewTypes.has(object.contentType) ? 'inline' : 'attachment'
+      const contentDisposition = object.contentType === 'application/dicom'
+        ? dicomDisposition(intake.submittedFields?.patientName || intake.fields.patientName, dicomAttachmentExtension(name))
+        : disposition + "; filename*=UTF-8''" + encoded
       await this.storage.put(object.storageKey, {
         body: file.buffer, contentType: object.contentType, cacheControl: 'private, no-store',
-        contentDisposition: disposition + "; filename*=UTF-8''" + encoded, metadata: { sha256: object.sha256 },
+        contentDisposition, metadata: { sha256: object.sha256 },
       })
       return await commit(object)
     } catch (error) {
@@ -131,7 +135,8 @@ export class HospitalReviewAttachmentsService {
     if (!object) throw new NotFoundException('Anexo não encontrado.')
     await this.checkObject(object)
     return this.audit.external(context, { action: 'EXAM_ATTACHMENT_ACCESSED', resourceType: 'hospital-intake',
-      resourceId: intake.id, unitId: intake.unitId, metadata: { objectId: id } }, () => hospitalFileAccess(this.storage, object, 300))
+      resourceId: intake.id, unitId: intake.unitId, metadata: { objectId: id } },
+      () => hospitalFileAccess(this.storage, object, 300, intake.submittedFields?.patientName || intake.fields.patientName))
   }
 
   async publish(intake: HospitalIntakeEntity, examId: string, route: HospitalReferralRouteEntity, context: CompanyAccessContext, manager: EntityManager) {

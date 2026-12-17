@@ -43,7 +43,8 @@ describe('DICOM viewing in the hospital before submission (e2e)', () => {
         const chunks: Buffer[] = []
         res.on('data', (chunk: Buffer) => chunks.push(chunk))
         res.on('end', () => done(null, Buffer.concat(chunks)))
-      }).expect(200).expect('Content-Type', 'application/zip').expect('Content-Disposition', /attachment/)
+      }).expect(200).expect('Content-Type', 'application/zip')
+        .expect('Content-Disposition', 'attachment; filename="TESTE_PACIENTE.zip"')
       const bytes = responseBody<Buffer>(zip)
       expect(bytes.includes(Buffer.from(`${studyUid}/${seriesUid}/${instanceUid}.dcm`))).toBe(true)
       expect(bytes.includes(syntheticDicom({ study: studyUid, series: seriesUid, instance: instanceUid }))).toBe(true)

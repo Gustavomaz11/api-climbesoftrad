@@ -371,9 +371,10 @@ describe('Resumable files and DICOM ingestion (e2e)', () => {
         series: '1.2.111.2',
         instance: '1.2.111.3',
         patient: 'ZIP-SYNTHETIC',
+        name: 'Gustavo^Machado^Trindade',
       }),
     )
-    const secondInstance = syntheticDicom({ study: '1.2.111.1', series: '1.2.111.4', instance: '1.2.111.5', patient: 'ZIP-SYNTHETIC' })
+    const secondInstance = syntheticDicom({ study: '1.2.111.1', series: '1.2.111.4', instance: '1.2.111.5', patient: 'ZIP-SYNTHETIC', name: 'Gustavo^Machado^Trindade' })
     expect((await upload(secondInstance)).examId).toBe(target.examId)
     const ticket = responseBody<{ url: string; path: string }>(
       await f.api('post', `/exams/${target.examId}/images/download`).expect(201),
@@ -401,6 +402,7 @@ describe('Resumable files and DICOM ingestion (e2e)', () => {
         message.on('error', (error: Error) => done(error, undefined))
       })
       .expect(200)
+      .expect('Content-Disposition', 'attachment; filename="GUSTAVO_MACHADO_TRINDADE.zip"')
     await delivery
     spy.mockRestore()
     const bytes = responseBody<Buffer>(response)

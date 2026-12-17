@@ -66,6 +66,7 @@ describe('Automatic previous DICOM studies after hospital submission', () => {
     expect(queue.items.find(s => s.id === current)?.priorExamCount).toBe(3)
     const zip = responseBody<{ path: string }>(await doctor('post', `/exams/${other}/images/download`).expect(201))
     await request(f.server).get('/api/v1' + zip.path).expect(200).expect('Content-Type', /zip/)
+      .expect('Content-Disposition', 'attachment; filename="PACIENTE_TESTE.zip"')
   })
 
   it('requires both full name and birth date, ignoring only case and whitespace', async () => {

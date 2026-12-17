@@ -158,6 +158,7 @@ describe('Doctor completion and automatic return to the origin hospital', () => 
     expect(sent).toHaveLength(1)
     const dicom = await doctor('get', `/exams/${examId}/attachments/${sent[0]!.id}/access`).expect(200)
     expect(dicom.body).toMatchObject({ contentType: 'application/dicom' })
+    expect(responseBody<{ downloadName: string }>(dicom).downloadName).toMatch(/^PACIENTE_FLUXO_[A-F0-9_]+\.dcm$/)
     expect(f.storage.signedGetUrl).toHaveBeenLastCalledWith(expect.any(String), 300)
     await doctor('get', `/exams/${object.id}/report`).expect(404)
     expect(await f.database.query('SELECT id FROM dicom_studies WHERE study_uid=$1', [priorStudyUid])).toHaveLength(0)

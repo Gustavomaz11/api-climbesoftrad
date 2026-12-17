@@ -4,19 +4,21 @@ import type { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import type { Response } from 'express'
 import { NotFoundException, ServiceUnavailableException } from '@nestjs/common'
+import { dicomDisposition } from './dicom-download-name'
 
 export interface DicomZipFile {
   studyUid: string; seriesUid: string; instanceUid: string
   sha256: string; sizeBytes: number; storageKey: string
 }
 
-export async function streamDicomZip(files: DicomZipFile[], response: Response, open: (key: string) => Promise<Readable>) {
+export async function streamDicomZip(files: DicomZipFile[], response: Response, patientName: string | undefined,
+  open: (key: string) => Promise<Readable>) {
   const first = files[0]
   if (!first) throw new NotFoundException('Sem imagens para baixar.')
   let input = await open(first.storageKey).catch(() => { throw new ServiceUnavailableException('Arquivo DICOM indisponível no armazenamento.') })
   if (response.destroyed) { input.destroy(); return false }
   response.setHeader('Content-Type', 'application/zip')
-  response.setHeader('Content-Disposition', 'attachment; filename="estudo-dicom.zip"')
+  response.setHeader('Content-Disposition', dicomDisposition(patientName, 'zip'))
   response.setHeader('Cache-Control', 'private, no-store')
   response.setHeader('Referrer-Policy', 'no-referrer')
   const archive = archiver('zip', { store: true })
