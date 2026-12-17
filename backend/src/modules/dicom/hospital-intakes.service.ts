@@ -11,6 +11,7 @@ import { HospitalReferralRoutesService } from './hospital-referral-routes.servic
 import { HospitalIntakeAccessService, assertHospitalDraft } from './hospital-intake-access.service'
 import { HospitalReviewAttachmentsService } from './hospital-review-attachments.service'
 import type { SaveHospitalIntakeDto, SubmitHospitalIntakeDto } from './hospital-intake.dto'
+import type { WorkflowState } from '../exam-workflow/workflow.contracts'
 import { HospitalReceiptService } from './hospital-receipt.service'
 
 const pendingPriorRequests = `(SELECT count(*)::int FROM hospital_prior_exam_requests p
@@ -30,6 +31,33 @@ export class HospitalIntakesService {
     await this.scope.requireUnit(unitId, context)
     return this.receipt.manualDelivery(context.companyId, unitId, context.userId, deliveryId)
   }
+  private async reportProgress(rows: HospitalIntakeEntity[], context: CompanyAccessContext) {
+    const ids = rows.filter(row => row.status === 'SUBMITTED' && row.examId).map(row => row.id)
+    if (!ids.length) return new Map<string, never>()
+    // Only the submitted referral may expose the recipient's progress to its sending unit.
+    const progress = await this.database.query<Array<{
+      intakeId: string; workflowState: WorkflowState; physicianName: string | null; startedAt: Date | null
+      deliveredAt: Date | null; resultId: string | null; version: number | null
+    }>>(`SELECT i.id AS "intakeId", e.workflow_state AS "workflowState",
+        COALESCE(u.full_name, CASE WHEN e.workflow_state IN ('SIGNED','RESIGNED','REVALIDATED')
+          THEN delivered.physician END) AS "physicianName",
+        e.reporting_started_at AS "startedAt", delivered.sent_at AS "deliveredAt", delivered.version,
+        CASE WHEN $5::boolean THEN delivered.id END AS "resultId"
+      FROM hospital_intakes i
+      JOIN exams e ON e.id=i.exam_id AND e.company_id=i.recipient_company_id AND e.unit_id=i.recipient_unit_id
+      LEFT JOIN auth_users u ON u.id=e.reporting_user_id AND u.role='DOCTOR'
+      LEFT JOIN LATERAL (
+        SELECT c.id, c.sent_at, c.version, c.snapshot->'physician'->>'name' AS physician
+        FROM exam_report_completions c WHERE c.exam_id=e.id AND c.company_id=e.company_id AND c.unit_id=e.unit_id
+          AND c.origin_company_id=i.company_id AND c.origin_unit_id=i.unit_id AND c.sent_at IS NOT NULL
+        ORDER BY c.version DESC LIMIT 1
+      ) delivered ON TRUE
+      WHERE i.id=ANY($1::uuid[]) AND i.status='SUBMITTED' AND i.company_id=$2
+        AND ($3::boolean OR i.unit_id=ANY($4::uuid[]))`,
+      [ids, context.companyId, context.allUnits, context.unitIds, context.permissions.includes('hospital.results.view')])
+    return new Map(progress.map(({ intakeId, ...report }) => [intakeId, report]))
+  }
+
   async list(context: CompanyAccessContext) {
     const query = this.database.getRepository(HospitalIntakeEntity).createQueryBuilder('intake')
       .leftJoin('hospital_prior_exam_requests', 'request', `request.id = (
@@ -50,9 +78,11 @@ export class HospitalIntakesService {
       .select('u.intake_id', 'id').addSelect('COUNT(DISTINCT u.sha256)::int', 'count')
       .where('u.intake_id IN (:...ids)', { ids: rows.map(row => row.id) }).groupBy('u.intake_id')
       .getRawMany<{ id: string; count: number }>()
-    const destinations = await this.routes.destinations(context)
-    const receipts = await this.receipt.states(rows)
+    const [destinations, receipts, reports] = await Promise.all([
+      this.routes.destinations(context), this.receipt.states(rows), this.reportProgress(rows, context),
+    ])
     return rows.map(row => ({ ...row, status: receipts.get(row.id)?.receiving ? 'RECEIVING' : row.status, receipt: receipts.get(row.id), destination: destinations.find(destination => destination.unitId === row.unitId) ?? null,
+      report: reports.get(row.id) ?? null,
       priorExamRequest: requests.get(row.id) ?? null,
       files: [], fileCount: counts.find(count => count.id === row.id)?.count ?? 0 }))
   }
@@ -72,13 +102,13 @@ export class HospitalIntakesService {
   async get(id: string, context: CompanyAccessContext) {
     const row = await this.access.require(id, context)
     await this.receipt.assertReady(row)
-    const destinations = await this.routes.destinations(context)
+    const [destinations, reports] = await Promise.all([this.routes.destinations(context), this.reportProgress([row], context)])
     const [priorExamRequest] = await this.database.query<Array<{ intakeId: string; requestedAt: Date; pendingCount: number }>>(`
       SELECT intake.id AS "intakeId", r.requested_at AS "requestedAt", ${pendingPriorRequests} AS "pendingCount"
       FROM hospital_intakes intake JOIN hospital_prior_exam_requests r ON r.intake_id=intake.id
       WHERE intake.id=$1 ORDER BY r.requested_at DESC, r.id DESC LIMIT 1`, [row.id])
     return { ...await this.present(row), attachments: await this.attachments.list(row.id),
-      priorExamRequest: priorExamRequest ?? null,
+      report: reports.get(row.id) ?? null, priorExamRequest: priorExamRequest ?? null,
       destination: destinations.find(destination => destination.unitId === row.unitId) ?? null }
   }
   async save(id: string, dto: SaveHospitalIntakeDto, context: CompanyAccessContext) {

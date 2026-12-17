@@ -1,10 +1,11 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Req, UseGuards } from '@nestjs/common'
+import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Query, Req, UseGuards } from '@nestjs/common'
 import { AccessTokenGuard } from '../auth/guards/access-token.guard'
 import { PasswordChangedGuard } from '../auth/guards/password-changed.guard'
 import { CompanyContextGuard } from '../companies/company-context.guard'
 import { PermissionGuard } from '../auth/guards/permission.guard'
 import { RequirePermissions } from '../auth/require-permissions.decorator'
 import type { CompanyAuthenticatedRequest } from '../companies/company-context.contracts'
+import { MyReportsQueryDto } from './dto/my-reports-query.dto'
 import { ReportReasonDto, ReportRevisionDto, ReportAuthorizationDto, ReportCloseDto, ReportActivityDto } from './report-lifecycle.contracts'
 import { ReportReviewService } from './report-review.service'
 import { ReportHistoryService } from './report-history.service'
@@ -28,6 +29,10 @@ export class ReportLifecycleController {
   revise(@Param('id',ParseUUIDPipe) id:string,@Body() dto:ReportRevisionDto,@Req() r:CompanyAuthenticatedRequest){return this.reviews.begin(id,dto,r.auth)}
   @Post('exams/:id/report/revalidate') @RequirePermissions('reports.edit','reports.finalize')
   revalidate(@Param('id',ParseUUIDPipe) id:string,@Body() dto:ReportRevisionDto,@Req() r:CompanyAuthenticatedRequest){return this.reviews.revalidate(id,dto,r.auth)}
+  @Get('reports/mine') @RequirePermissions('exams.view', 'reports.view')
+  mine(@Query() query: MyReportsQueryDto, @Req() r: CompanyAuthenticatedRequest) {
+    return this.history.mine(query, r.auth)
+  }
   @Get('report-versions/:id/history')
   historyForVersion(@Param('id',ParseUUIDPipe) id:string,@Req() r:CompanyAuthenticatedRequest){return this.history.history(id,r.auth)}
   @Get('report-versions/:id')

@@ -12,5 +12,5 @@ export const assertReportEditing = (exam: ExamEntity, context: CompanyAccessCont
   assertNotPriorExam(exam)
   assertReportOwner(exam, context)
   if (context.role === 'DOCTOR' && (!exam.reportingUserId || exam.workflowState !== 'IN_PROGRESS'))
-    throw new ConflictException('Inicie a elaboração para assumir este exame na sua fila.')
+    throw new ConflictException('Abra o laudário de um exame disponível para assumi-lo na sua fila.')
 }

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common'
 import { DataSource, type EntityManager } from 'typeorm'
 import { ExamAttachmentEntity, type ExamAttachmentCategory } from '../../database/entities/exam-attachment.entity'
@@ -48,13 +49,29 @@ export class ReportDeliveryDocumentsService {
     return { attachments, prescription, unsigned }
   }
 
+  private fingerprint(examId: string, originCompanyId: string | null, originUnitId: string | null,
+    files: Awaited<ReturnType<ReportDeliveryDocumentsService['collect']>>) {
+    return createHash('sha256').update(JSON.stringify([examId, originCompanyId, originUnitId, files])).digest('hex')
+  }
+
+  async signaturePreview(examId: string, companyId: string, origin: { company_id: string; unit_id: string }) {
+    const files = await this.collect(examId, companyId, this.db.manager)
+    return {
+      deliveryHash: this.fingerprint(examId, origin.company_id, origin.unit_id, files),
+      documents: { attachmentCount: files.attachments.length, hasPrescription: !!files.prescription, unsignedPrescription: files.unsigned },
+    }
+  }
+
   async preview(examId: string, companyId: string) {
     const { attachments, prescription, unsigned } = await this.collect(examId, companyId, this.db.manager)
     return { attachmentCount: attachments.length, hasPrescription: !!prescription, unsignedPrescription: unsigned }
   }
 
-  async capture(row: CompletedReportRow, manager: EntityManager) {
-    const { attachments, prescription } = await this.collect(row.exam_id, row.company_id, manager)
+  async capture(row: CompletedReportRow, manager: EntityManager, expectedHash?: string | null) {
+    const files = await this.collect(row.exam_id, row.company_id, manager)
+    if (expectedHash !== undefined && expectedHash !== this.fingerprint(row.exam_id, row.origin_company_id, row.origin_unit_id, files))
+      throw new ConflictException('O destino ou os documentos mudaram. Confira o envio novamente antes de assinar.')
+    const { attachments, prescription } = files
     await manager.query(`INSERT INTO exam_report_delivery_documents(completion_id, prescription, attachments)
       VALUES ($1, $2, $3)`, [row.id, prescription ? JSON.stringify(prescription) : null, JSON.stringify(attachments)])
     return { attachmentCount: attachments.length, hasPrescription: !!prescription }

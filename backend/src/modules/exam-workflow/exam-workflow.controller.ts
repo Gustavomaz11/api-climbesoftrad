@@ -30,6 +30,7 @@ import {
   PreparationPolicyDto,
   PriorityChangeDto,
   ResolveWorkflowIssueDto,
+  StartReportDto,
   VersionedWorkflowDto,
 } from './workflow.dto'
 
@@ -114,10 +115,10 @@ export class ExamWorkflowController {
   }
   @Post('exams/:id/workflow/start') @RequirePermissions('reports.edit') start(
     @Param('id', ParseUUIDPipe) id: string,
-    @Body() dto: VersionedWorkflowDto,
+    @Body() dto: StartReportDto,
     @Req() request: CompanyAuthenticatedRequest,
   ) {
-    return this.workflow.transition(id, 'START', dto, request.auth)
+    return this.workflow.transition(id, 'START', dto, request.auth, dto.clientId)
   }
   @Post('exams/:id/workflow/reopen') @RequirePermissions('exams.prepare') reopen(
     @Param('id', ParseUUIDPipe) id: string,

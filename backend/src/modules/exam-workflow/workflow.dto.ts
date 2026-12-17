@@ -22,6 +22,11 @@ export class VersionedWorkflowDto {
   @IsInt() @Min(1) expectedVersion: number
   @IsString() @MinLength(3) @MaxLength(500) reason: string
 }
+
+export class StartReportDto extends VersionedWorkflowDto {
+  @IsOptional() @IsUUID() clientId?: string
+}
+
 export class PreparationPolicyDto {
   @IsUUID() unitId: string
   @IsOptional() @IsUUID() examTypeId?: string

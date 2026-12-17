@@ -15,6 +15,10 @@ export class ReportCompletionController {
   constructor(private readonly completion: ReportCompletionService, private readonly delivery: ReportDeliveryService) {}
   @Get(':id/report/completion') @RequirePermissions('reports.view') get(@Param('id', ParseUUIDPipe) id: string, @Req() r: CompanyAuthenticatedRequest, @Query('view') view?: string) { return this.delivery.get(id, r.auth, view === 'history') }
   @Post(':id/report/finalize') @RequirePermissions('reports.finalize', 'reports.edit') finalize(@Param('id', ParseUUIDPipe) id: string, @Body() dto: FinalizeReportDto, @Req() r: CompanyAuthenticatedRequest) { return this.completion.finalize(id, dto, r.auth) }
+  @Get(':id/report/signature-preview') @RequirePermissions('reports.finalize', 'reports.edit')
+  signaturePreview(@Param('id', ParseUUIDPipe) id: string, @Req() r: CompanyAuthenticatedRequest) {
+    return this.delivery.signaturePreview(id, r.auth)
+  }
   @Get(':id/report/delivery-preview') @RequirePermissions('reports.deliver')
   preview(@Param('id', ParseUUIDPipe) id: string, @Req() r: CompanyAuthenticatedRequest) {
     return this.delivery.preview(id, r.auth)

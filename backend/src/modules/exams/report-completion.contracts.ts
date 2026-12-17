@@ -1,10 +1,11 @@
-import { IsInt, IsUUID, Matches, Min } from 'class-validator'
+import { IsInt, IsOptional, IsUUID, Matches, Min } from 'class-validator'
 import type { ReportNode } from './exam-reports.service'
 import type { PhysicianSignatureImage } from '../physicians/physician-signature.contract'
 
 export class FinalizeReportDto {
   @IsUUID() clientId: string
   @IsUUID() signatureId: string
+  @IsOptional() @Matches(/^[a-f0-9]{64}$/) deliveryHash?: string | null
   @IsInt() @Min(1) expectedVersion: number
   @Matches(/^[a-f0-9]{64}$/) contentHash: string
 }

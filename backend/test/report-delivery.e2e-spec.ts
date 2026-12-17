@@ -7,9 +7,10 @@ import { OperationalAuditService } from '../src/modules/companies/operational-au
 import { syntheticSignature } from './synthetic-signature'
 import { syntheticDicom, syntheticPdf } from './synthetic-documents'
 import { getStorageToken } from '@nestjs/throttler'
+import { ReportDeliveryService } from '../src/modules/exams/report-delivery.service'
 import { ReportSessionStore } from '../src/modules/exam-workflow/report-session-store.service'
 
-describe('Doctor completion and explicit return to the origin hospital', () => {
+describe('Doctor completion and automatic return to the origin hospital', () => {
   let f: Awaited<ReturnType<typeof createWorkflowFixture>>
   let doctor: Awaited<ReturnType<typeof authenticatedTestRequest>>
   let hospital: Awaited<ReturnType<typeof authenticatedTestRequest>>
@@ -52,12 +53,27 @@ describe('Doctor completion and explicit return to the origin hospital', () => {
       VALUES($1,$2,$3,$4,'SUBMITTED',$5,$7,$6)`, [originCompany, originUnit ?? f.unit, 'qa.' + randomUUID(), randomUUID(), exam.id, f.unit, initialCompanyId])
     return exam.id
   }
-  const finalize = async (id: string) => {
+  const finalize = async (id: string, deliveryHash?: string | null) => {
     await doctor('put', `/exams/${id}/report/presence/${clientId}`).expect(200)
     const saved = responseBody<{ contentHash: string }>(await doctor('put', `/exams/${id}/report`).send({ clientId,content }).expect(200))
     const version = responseBody<{ workflowVersion: number }>(await doctor('get', `/exams/${id}/workflow-status`).expect(200)).workflowVersion
-    return doctor('post', `/exams/${id}/report/finalize`).send({ clientId,signatureId, expectedVersion: version, contentHash: saved.contentHash })
+    return doctor('post', `/exams/${id}/report/finalize`).send({ clientId,signatureId, expectedVersion: version, contentHash: saved.contentHash, deliveryHash })
   }
+  // Recreate the interval between signature and manual send in the pre-automation system.
+  const legacyCompletion = async (id: string) => {
+    const legacy = jest.spyOn(f.app.get(ReportDeliveryService), 'deliverLocked').mockImplementationOnce((_exam, row) => Promise.resolve(row))
+    try {
+      const response = await finalize(id)
+      expect(response.status).toBe(201)
+      return responseBody<{ id: string }>(response)
+    } finally { legacy.mockRestore() }
+  }
+  const myReports = async (api: typeof doctor, search = '') =>
+    responseBody<{ total: number; items: { examId: string; id: string; version: number; sentAt: string | null }[] }>(
+      await api('get', '/reports/mine').set('X-Portal-Kind', 'sourad').query({ search, pageSize: 50 }).expect(200))
+  const intakeFor = async (id: string) =>
+    responseBody<Array<{ id: string; examId: string; report: unknown }>>(await hospital('get', '/hospital/intakes').expect(200))
+      .find(row => row.examId === id)
   it('rejects nonmedical completion and reports whose elaboration has not started', async () => {
     const id = (await f.exam()).id
     await f.api('post', `/exams/${id}/report/finalize`).send({ clientId,signatureId, expectedVersion: 1, contentHash: 'a'.repeat(64) }).expect(403)
@@ -212,7 +228,7 @@ describe('Doctor completion and explicit return to the origin hospital', () => {
     expect(result.status).toBe(201)
     expect(responseBody<{ examId: string }>(result).examId).toBe(current.id)
   })
-  it('finalizes exactly once, freezes the report and exposes it only after explicit delivery', async () => {
+  it('signs and delivers exactly once, including concurrent requests and a legacy resend', async () => {
     const id = await prepared()
     const saved = responseBody<{ contentHash: string }>(await doctor('put', `/exams/${id}/report`).send({ clientId,content }).expect(200))
     const dto = { clientId,signatureId, expectedVersion: (await f.current(id)).exam.workflowVersion, contentHash: saved.contentHash }
@@ -220,15 +236,15 @@ describe('Doctor completion and explicit return to the origin hospital', () => {
     expect(responses.map(r => r.status)).toEqual([201, 201])
     const completed = responseBody<{ id: string; sentAt: string | null; physician: { crm: string } }>(responses[0])
     expect(responseBody<{ id: string }>(responses[1]).id).toBe(completed.id)
-    expect(completed.sentAt).toBeNull()
+    expect(completed.sentAt).toBeTruthy()
+    expect(responseBody<{ sentAt: string }>(responses[1]).sentAt).toBe(completed.sentAt)
     expect(completed.physician.crm).toBe('87654/SE')
     expect((await f.current(id)).exam.workflowState).toBe('SIGNED')
     await doctor('put', `/exams/${id}/report`).send({ clientId,content }).expect(409)
     await f.act(id, 'reopen', 409)
     await hospital('get', `/exams/${id}/report`).expect(403)
-    await hospital('get', `/hospital/results/${completed.id}`).expect(404)
-    expect(responseBody<unknown[]>(await hospital('get', '/hospital/results').expect(200))).toHaveLength(0)
-    await f.api('post', `/exams/${id}/report/send`).send({ completionId: completed.id }).expect(201)
+    expect(responseBody<unknown[]>(await hospital('get', '/hospital/results').expect(200)))
+      .toContainEqual(expect.objectContaining({ id: completed.id }))
     const received = responseBody<{ content: unknown; sentAt: string }>(await hospital('get', `/hospital/results/${completed.id}`).expect(200))
     expect(received.content).toEqual(content)
     expect(received.sentAt).toBeTruthy()
@@ -236,6 +252,30 @@ describe('Doctor completion and explicit return to the origin hospital', () => {
     const events = await f.database.query<Array<{ action: string; count: number }>>(`SELECT action,COUNT(*)::int AS count FROM operational_events WHERE resource_id=$1 AND action IN ('REPORT_FINALIZED','REPORT_DELIVERED') GROUP BY action`, [id])
     expect(events).toEqual(expect.arrayContaining([{ action: 'REPORT_FINALIZED', count: 1 }, { action: 'REPORT_DELIVERED', count: 1 }]))
     await expect(f.database.query('UPDATE exam_report_completions SET snapshot=$2 WHERE id=$1', [completed.id, '{}'])).rejects.toThrow()
+  })
+  it('preserves the resized report image through reopening, signature and hospital delivery', async () => {
+    const id = await prepared()
+    const path = `/exams/${id}/report`
+    const png = await syntheticSignature()
+    const upload = (client: string) => doctor('post', path + '/images')
+      .set('X-Report-Client-Id', client)
+      .attach('file', png, { filename: 'imagem.png', contentType: 'image/png' })
+    await upload(randomUUID()).expect(409)
+    const { storageKey, url } = responseBody<{ storageKey: string; url: string }>(await upload(clientId).expect(201))
+    expect(storageKey).toMatch(new RegExp('^reports/' + id + '/images/'))
+    const attrs = { storageKey, widthPercent: 45, alt: 'Imagem de teste' }
+    const withImage = { ...content, content: [...content.content, { type: 'image', attrs: { ...attrs, src: 'expired' } }] }
+    const saved = responseBody<{ contentHash: string }>(await doctor('put', path).send({ clientId, content: withImage }).expect(200))
+    const hydrated = { ...content, content: [...content.content, { type: 'image', attrs: { ...attrs, src: url } }] }
+    expect((await doctor('get', path).expect(200)).body).toMatchObject({ content: hydrated })
+    const signed = responseBody<{ id: string }>(await doctor('post', path + '/finalize').send({
+      clientId, signatureId, expectedVersion: (await f.current(id)).exam.workflowVersion, contentHash: saved.contentHash,
+    }).expect(201))
+    const [snapshot] = await f.database.query<Array<{ attrs: unknown }>>(
+      "SELECT snapshot->'content'->'content'->1->'attrs' AS attrs FROM exam_report_completions WHERE id=$1", [signed.id],
+    )
+    expect(snapshot?.attrs).toEqual(attrs)
+    expect((await hospital('get', '/hospital/results/' + signed.id).expect(200)).body).toMatchObject({ content: hydrated })
   })
   it('delivers only the doctor’s current attachments and signed prescription with that specific version', async () => {
     const pdf = await syntheticPdf()
@@ -250,14 +290,15 @@ describe('Doctor completion and explicit return to the origin hospital', () => {
     })
     const prescription = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Prescrição sintética.' }] }] }
     await doctor('put', `/exams/${id}/prescription/sign`).send({ content: prescription, signatureId }).expect(200)
-    const completed = responseBody<{ id: string }>(await finalize(id))
+    const preview = await doctor('get', `/exams/${id}/report/signature-preview`).set('X-Portal-Kind', 'sourad').expect(200)
+    expect(preview.body).toMatchObject({ originUnitName: expect.any(String) as string,
+      documents: { attachmentCount: 1, hasPrescription: true, unsignedPrescription: false } })
+    const completed = responseBody<{ id: string }>(await finalize(id, responseBody<{ deliveryHash: string }>(preview).deliveryHash))
     const result = `/hospital/results/${completed.id}`
     const file = `${result}/attachments/${attachmentId}/access`
     const send = () => doctor('post', `/exams/${id}/report/send`).send({ completionId: completed.id })
-    await doctor('get', `/exams/${id}/report/delivery-preview`).set('X-Portal-Kind', 'sourad')
-      .expect(200, { attachmentCount: 1, hasPrescription: true, unsignedPrescription: false })
-    await hospital('get', file).expect(404)
-    await send().expect(201)
+    await doctor('get', `/exams/${id}/report/delivery-preview`).expect(409)
+    await hospital('get', file).expect(200)
     f.stored.delete(`prescriptions/${id}/prescription.json`)
     await send().expect(201)
     expect(responseBody<unknown[]>(await hospital('get', '/hospital/results').expect(200))).toContainEqual(
@@ -287,27 +328,39 @@ describe('Doctor completion and explicit return to the origin hospital', () => {
   it('warns the sender about unsigned prescriptions and keeps drafts and administrative uploads private', async () => {
     const id = await prepared()
     await doctor('put', `/exams/${id}/prescription`).send({ content }).expect(200)
+    const preview = await doctor('get', `/exams/${id}/report/signature-preview`).expect(200)
+    expect(preview.body).toMatchObject({ documents: { attachmentCount: 0, hasPrescription: false, unsignedPrescription: true } })
     const completed = responseBody<{ id: string }>(await finalize(id))
-    await doctor('get', `/exams/${id}/report/delivery-preview`)
-      .expect(200, { attachmentCount: 0, hasPrescription: false, unsignedPrescription: true })
-    await doctor('post', `/exams/${id}/report/send`).send({ completionId: completed.id }).expect(201)
     expect(responseBody<unknown>(await hospital('get', `/hospital/results/${completed.id}`).expect(200)))
       .toMatchObject({ content, prescription: null, attachments: [] })
     await hospital('post', `/report-versions/${completed.id}/activity`)
       .send({ activity: 'PRINT_REQUESTED', documentKind: 'PRESCRIPTION' }).expect(404)
   })
+  it('requires a fresh confirmation when the signed prescription or origin changes before signing', async () => {
+    const id = await prepared()
+    const preview = async () => responseBody<{ deliveryHash: string }>(
+      await doctor('get', `/exams/${id}/report/signature-preview`).expect(200))
+    const initial = await preview()
+    expect(initial.deliveryHash).toMatch(/^[a-f0-9]{64}$/)
+    await doctor('put', `/exams/${id}/prescription/sign`).send({ content, signatureId }).expect(200)
+    expect((await finalize(id, initial.deliveryHash)).status).toBe(409)
+    expect((await finalize(id, null)).status).toBe(409)
+    expect((await f.current(id)).exam.workflowState).toBe('IN_PROGRESS')
+    expect((await intakeFor(id))?.report).toMatchObject({ resultId: null })
+    const confirmed = await preview()
+    expect(confirmed.deliveryHash).not.toBe(initial.deliveryHash)
+    expect((await finalize(id, confirmed.deliveryHash)).status).toBe(201)
+  })
   it('never marks the report as sent if the prescription cannot be verified and allows retry', async () => {
     const id = await prepared()
-    const completed = responseBody<{ id: string }>(await finalize(id))
     const key = `prescriptions/${id}/prescription.json`
-    const send = () => doctor('post', `/exams/${id}/report/send`).send({ completionId: completed.id })
     f.stored.set(key, { body: Buffer.from(JSON.stringify({ version: 1, examId: randomUUID(), content })) })
-    await send().expect(409)
-    await hospital('get', `/hospital/results/${completed.id}`).expect(404)
-    expect(await f.database.query('SELECT completion_id FROM exam_report_delivery_documents WHERE completion_id=$1',
-      [completed.id])).toEqual([])
+    expect((await finalize(id)).status).toBe(409)
+    expect((await f.current(id)).exam.workflowState).toBe('IN_PROGRESS')
+    expect(await f.database.query('SELECT id FROM exam_report_completions WHERE exam_id=$1', [id])).toEqual([])
+    expect((await intakeFor(id))?.report).toMatchObject({ deliveredAt: null, resultId: null })
     f.stored.delete(key)
-    await send().expect(201)
+    expect((await finalize(id)).status).toBe(201)
   })
   it('allows the sending hospital in a different company to view only its own delivered files', async () => {
     const origin = responseBody<{ id: string }>(await f.api('post', '/companies')
@@ -320,7 +373,7 @@ describe('Doctor completion and explicit return to the origin hospital', () => {
     }, origin.id)
     await doctor('put', `/exams/${id}/prescription/sign`).send({ content, signatureId }).expect(200)
     const { id: completionId } = responseBody<{ id: string }>(await finalize(id))
-    await doctor('post', `/exams/${id}/report/send`).send({ completionId }).expect(201)
+    expect(await intakeFor(id)).toBeUndefined()
     const route = `/hospital/results/${completionId}`
     const read = (path: string) => f.api('get', path, origin.id).set('X-Unit-Id', unit.id).set('X-Portal-Kind', 'hospital')
     const result = responseBody<{ attachments: Array<{ id: string }> }>(await read(route).expect(200))
@@ -333,7 +386,7 @@ describe('Doctor completion and explicit return to the origin hospital', () => {
   it('keeps deliveries made before the migration report-only, including on a repeated send', async () => {
     const id = await prepared()
     await doctor('put', `/exams/${id}/prescription/sign`).send({ content, signatureId }).expect(200)
-    const { id: completionId } = responseBody<{ id: string }>(await finalize(id))
+    const { id: completionId } = await legacyCompletion(id)
     await f.database.query('UPDATE exam_report_completions SET sent_at=now(),sent_by_user_id=$2 WHERE id=$1', [completionId, doctorId])
     await doctor('post', `/exams/${id}/report/send`).send({ completionId }).expect(201)
     expect(responseBody<unknown>(await hospital('get', `/hospital/results/${completionId}`).expect(200)))
@@ -378,7 +431,6 @@ describe('Doctor completion and explicit return to the origin hospital', () => {
     const events = await f.database.query<Array<{ id: string }>>(
       "SELECT metadata->>'signatureId' AS id FROM operational_events WHERE resource_id=$1 AND action='PRESCRIPTION_PRINT_REQUESTED'", [id])
     expect(events).toEqual([{ id: finished.signature.id }])
-    await f.api('post', `/exams/${id}/report/send`).send({ completionId: finished.id }).expect(201)
     const result = responseBody<{ signature: unknown; prescription: { signature: unknown } }>(
       await hospital('get', `/hospital/results/${finished.id}`).expect(200))
     expect(result.signature).toEqual(finished.signature)
@@ -389,7 +441,6 @@ describe('Doctor completion and explicit return to the origin hospital', () => {
     const response = await finalize(id)
     expect(response.status).toBe(201)
     const completed = responseBody<{ id: string }>(response)
-    await f.api('post', `/exams/${id}/report/send`).send({ completionId: completed.id }).expect(201)
     await hospital('get', `/hospital/results/${completed.id}`).expect(404)
     await hospital('get', `/report-versions/${completed.id}/history`).expect(404)
     await hospital('post', `/report-versions/${completed.id}/review`).send({reason:'Tentativa em laudo de outro hospital'}).expect(404)
@@ -397,13 +448,14 @@ describe('Doctor completion and explicit return to the origin hospital', () => {
     const list = responseBody<Array<{ id: string }>>(await hospital('get', '/hospital/results').expect(200))
     expect(list.some(item => item.id === completed.id)).toBe(false)
   })
-  it('rolls completion back when transactional auditing fails', async () => {
+  it.each(['REPORT_FINALIZED', 'REPORT_DELIVERED'])('rolls back the signature and delivery when auditing %s fails', async action => {
     const id = await prepared()
     const audit=f.app.get(OperationalAuditService),record=audit.record.bind(audit)
-    const failure = jest.spyOn(audit,'record').mockImplementation((context,event,manager)=>event.action==='REPORT_FINALIZED'?Promise.reject(new Error('SYNTHETIC_AUDIT_FAILURE')):record(context,event,manager))
+    const failure = jest.spyOn(audit,'record').mockImplementation((context,event,manager)=>event.action===action?Promise.reject(new Error('SYNTHETIC_AUDIT_FAILURE')):record(context,event,manager))
     try { expect((await finalize(id)).status).toBe(500) } finally { failure.mockRestore() }
     expect((await f.current(id)).exam.workflowState).toBe('IN_PROGRESS')
     expect((await doctor('get', `/exams/${id}/report/completion`).expect(200)).body).toEqual({ completion: null })
+    expect(await f.database.query("SELECT id FROM operational_events WHERE resource_id=$1 AND action IN ('REPORT_FINALIZED','REPORT_DELIVERED')", [id])).toEqual([])
   })
   it('blocks completion while complementary files await hospital review', async () => {
     const id = await prepared()
@@ -412,9 +464,7 @@ describe('Doctor completion and explicit return to the origin hospital', () => {
   })
   it('does not deliver a finalized report after the evidence changes', async () => {
     const id = await prepared()
-    const response = await finalize(id)
-    expect(response.status).toBe(201)
-    const completed = responseBody<{ id: string }>(response)
+    const completed = await legacyCompletion(id)
     await f.database.query('UPDATE exams SET evidence_version=evidence_version+1 WHERE id=$1', [id])
     await f.api('post', `/exams/${id}/report/send`).send({ completionId: completed.id }).expect(409)
     await hospital('get', `/hospital/results/${completed.id}`).expect(404)
@@ -435,7 +485,6 @@ describe('Doctor completion and explicit return to the origin hospital', () => {
     const response = await finalize(id)
     expect(response.status).toBe(201)
     const completed = responseBody<{ id: string }>(response)
-    await f.api('post', `/exams/${id}/report/send`).send({ completionId: completed.id }).expect(201)
     await hospital('get', `/hospital/results/${completed.id}`).expect(200)
   })
   it('allows direct reporting when the hospital has no preparation policy configured', async () => {
@@ -453,6 +502,67 @@ describe('Doctor completion and explicit return to the origin hospital', () => {
   })
   const queueIds = async (api: typeof doctor, assignment: 'MINE' | 'UNASSIGNED') =>
     responseBody<{ items: Array<{ id: string }> }>(await api('get', `/exams?assignment=${assignment}&pageSize=50`).expect(200)).items.map(item => item.id)
+
+  it('claims the exam and the editor together on open, and resumes the same doctor’s draft', async () => {
+    const id = (await f.exam()).id
+    const path = `/exams/${id}`
+    const open = async (editor: string) => {
+      const expectedVersion = (await f.current(id)).exam.workflowVersion
+      await doctor('post', path + '/workflow/start')
+        .send({ expectedVersion, reason: 'Abertura do laudário', clientId: editor }).expect(201)
+      expect((await doctor('get', path + '/workflow-status').expect(200)).body).toMatchObject({
+        workflowState: 'IN_PROGRESS', reportingUserId: doctorId, editingUserId: doctorId,
+        workflowVersion: expectedVersion + 1,
+      })
+    }
+    await open(clientId)
+    expect(await queueIds(doctor, 'MINE')).toContain(id)
+    expect(await queueIds(secondDoctor, 'UNASSIGNED')).not.toContain(id)
+    await doctor('put', path + '/report/presence/' + clientId).expect(200)
+    await doctor('put', path + '/report/presence/' + randomUUID()).expect(409)
+    await doctor('post', path + '/report/session/close').send({ clientId, content }).expect(201)
+    const typed = (await f.current(id)).exam
+    expect(typed.workflowState).toBe('TYPED')
+    await secondDoctor('post', path + '/workflow/start').send({
+      expectedVersion: typed.workflowVersion, reason: 'Abertura do laudário', clientId: randomUUID(),
+    }).expect(400)
+    const next = randomUUID()
+    await open(next)
+    expect((await doctor('get', path + '/report').expect(200)).body).toMatchObject({ content })
+    await doctor('post', path + '/report/session/close').send({ clientId: next, content }).expect(201)
+  })
+
+  it('releases an empty exam if the doctor leaves before the first heartbeat', async () => {
+    const id = (await f.exam()).id
+    const path = `/exams/${id}`
+    await doctor('post', path + '/workflow/start')
+      .send({ expectedVersion: 1, reason: 'Abertura do laudário', clientId }).expect(201)
+    await doctor('post', path + '/report/session/close').send({ clientId }).expect(201)
+    expect((await f.current(id)).exam).toMatchObject({
+      reportingUserId: null, reportingStartedAt: null, workflowState: 'TO_PREPARE',
+    })
+    expect(await f.app.get(ReportSessionStore).current(id)).toBeNull()
+    expect(await queueIds(secondDoctor, 'UNASSIGNED')).toContain(id)
+  })
+
+  it('guards automatic opening and rolls the assignment back if the session cannot be acquired', async () => {
+    const id = (await f.exam()).id
+    const path = `/exams/${id}/workflow/start`
+    const dto = { expectedVersion: 1, reason: 'Abertura do laudário', clientId }
+    await f.api('post', path).send(dto).expect(403)
+    await doctor('post', path).send({ ...dto, clientId: 'invalid' }).expect(400)
+    const sessions = f.app.get(ReportSessionStore)
+    const acquire = jest.spyOn(sessions, 'acquire').mockRejectedValueOnce(new Error('SYNTHETIC_SESSION_FAILURE'))
+    try { await doctor('post', path).send(dto).expect(500) } finally { acquire.mockRestore() }
+    expect((await f.current(id)).exam).toMatchObject({ reportingUserId: null, workflowState: 'TO_PREPARE', workflowVersion: 1 })
+    expect(await sessions.current(id)).toBeNull()
+    const responses = await Promise.all([
+      doctor('post', path).send(dto),
+      secondDoctor('post', path).send({ ...dto, clientId: randomUUID() }),
+    ])
+    expect(responses.map(response => response.status).sort()).toEqual([201, 409])
+    expect((await sessions.current(id))?.user_id).toBe((await f.current(id)).exam.reportingUserId)
+  })
 
   it('moves an exam to the responsible doctor queue and retains it without an open editor', async () => {
     const id = (await f.exam()).id
@@ -490,13 +600,50 @@ describe('Doctor completion and explicit return to the origin hospital', () => {
     expect(await queueIds(doctor, 'UNASSIGNED')).toContain(failedId)
   })
 
-  it('keeps completed reports in the personal queue until they are sent to the hospital', async () => {
+  it('shows the assigned physician and the current status to the sending hospital, never draft content', async () => {
     const id = await prepared()
+    const intake = await intakeFor(id)
+    expect(intake?.report).toMatchObject({ workflowState: 'IN_PROGRESS', physicianName: 'Médico sintético',
+      startedAt: expect.any(String) as string, deliveredAt: null, resultId: null })
+    expect(intake?.report).not.toHaveProperty('content')
+    await f.api('get', '/hospital/intakes/' + intake!.id).set('X-Unit-Id', f.secondUnit).expect(404)
     const completed = responseBody<{ id: string }>(await finalize(id))
+    const delivered = { workflowState: 'SIGNED', resultId: completed.id, deliveredAt: expect.any(String) as string, version: 1 }
+    expect((await intakeFor(id))?.report).toMatchObject(delivered)
+    expect((await hospital('get', '/hospital/intakes/' + intake!.id).expect(200)).body).toMatchObject({ report: delivered })
+    await hospital('post', '/report-versions/' + completed.id + '/review').send({ reason: 'Nova conferência do estudo' }).expect(201)
+    expect((await intakeFor(id))?.report).toMatchObject({ workflowState: 'REVIEW', resultId: completed.id })
+    expect(responseBody<unknown[]>(await hospital('get', '/hospital/results').expect(200))).toContainEqual(
+      expect.objectContaining({ id: completed.id, workflowState: 'REVIEW' }))
+  })
+  it('moves the signed exam into the authenticated doctor history and restricts access by unit', async () => {
+    const id = await prepared()
+    const patient = (await f.current(id)).exam.patientName
     expect(await queueIds(doctor, 'MINE')).toContain(id)
-    await f.api('post', `/exams/${id}/report/send`).send({ completionId: completed.id }).expect(201)
+    expect((await myReports(doctor, patient)).total).toBe(0)
+    const completed = responseBody<{ id: string }>(await finalize(id))
     expect(await queueIds(doctor, 'MINE')).not.toContain(id)
     expect((await f.current(id)).exam.reportingUserId).toBe(doctorId)
+    const reports = await myReports(doctor, patient.toLowerCase())
+    expect(reports.total).toBe(1)
+    expect(reports.items[0]).toMatchObject({ examId: id, id: completed.id, version: 1, sentAt: expect.any(String) as string })
+    expect(reports.items[0]).not.toHaveProperty('content')
+    expect((await myReports(secondDoctor, patient)).total).toBe(0)
+    expect((await doctor('get', '/reports/mine').set('X-Unit-Id', f.secondUnit).query({ search: patient }).expect(200)).body).toMatchObject({ total: 0 })
+    await doctor('get', '/reports/mine').set('X-Portal-Kind', 'hospital').expect(403)
+    await doctor('get', '/reports/mine?pageSize=500').expect(400)
+    await f.api('get', '/reports/mine').expect(403)
+    await hospital('get', '/reports/mine').expect(403)
+  })
+  it('keeps a signature without a sending hospital in history without claiming a delivery', async () => {
+    const { id } = await f.exam()
+    await doctor('post', `/exams/${id}/workflow/start`).send({ expectedVersion: 1, reason: 'Início pelo médico responsável' }).expect(201)
+    await doctor('get', `/exams/${id}/report/signature-preview`).expect(200, { originUnitName: null, documents: null, deliveryHash: null })
+    const completed = await finalize(id, null)
+    expect(completed.status).toBe(201)
+    expect(completed.body).toMatchObject({ sentAt: null, originUnitName: null })
+    expect(await queueIds(doctor, 'MINE')).not.toContain(id)
+    expect((await myReports(doctor)).items[0]).toMatchObject({ examId: id, sentAt: null })
   })
   const revisionDto=async(id:string,completionId:string,reason='Correção justificada de informação do laudo')=>({completionId,expectedVersion:(await f.current(id)).exam.workflowVersion,reason})
   const corrected={type:'doc',content:[{type:'paragraph',content:[{type:'text',text:'Texto sintético corrigido e conferido pelo médico.'}]}]}
@@ -542,7 +689,6 @@ describe('Doctor completion and explicit return to the origin hospital', () => {
     const id=await prepared()
     const first=responseBody<{id:string;version:number;signature:unknown}>(await finalize(id))
     const [original]=await f.database.query<Array<{snapshot:unknown}>>('SELECT snapshot FROM exam_report_completions WHERE id=$1',[first.id])
-    await f.api('post',`/exams/${id}/report/send`).send({completionId:first.id}).expect(201)
     await doctor('post',`/report-versions/${first.id}/review`).send({reason:'Rever descrição solicitada pelo hospital'}).expect(403)
     await hospital('post',`/report-versions/${first.id}/review`).send({reason:'Rever descrição solicitada pelo hospital'}).expect(201)
     expect((await f.current(id)).exam.workflowState).toBe('REVIEW')
@@ -566,9 +712,11 @@ describe('Doctor completion and explicit return to the origin hospital', () => {
     await expect(f.database.query('DELETE FROM exam_report_completions WHERE id=$1',[first.id])).rejects.toThrow()
     await expect(f.database.query("UPDATE exam_report_completions SET snapshot='{}' WHERE id=$1",[first.id])).rejects.toThrow()
     const before=responseBody<Array<{examId:string;id:string}>>(await hospital('get','/hospital/results').expect(200))
-    expect(before.find(row=>row.examId===id)?.id).toBe(first.id)
+    expect(before.find(row=>row.examId===id)?.id).toBe(secondVersion.id)
+    const mine = (await myReports(doctor)).items.filter(item => item.examId === id)
+    expect(mine).toHaveLength(1)
+    expect(mine[0]?.id).toBe(secondVersion.id)
     await f.api('post',`/exams/${id}/report/send`).send({completionId:first.id}).expect(409)
-    await f.api('post',`/exams/${id}/report/send`).send({completionId:secondVersion.id}).expect(201)
     expect(responseBody<unknown>(await hospital('get', `/hospital/results/${first.id}`).expect(200)))
       .toMatchObject({ prescription: null })
     expect(responseBody<unknown>(await hospital('get', `/hospital/results/${secondVersion.id}`).expect(200)))
@@ -587,7 +735,6 @@ describe('Doctor completion and explicit return to the origin hospital', () => {
 
   it('allows the manager-approved substitute to sign with their own image and revalidates without changing the signed version',async()=>{
     const id=await prepared(),first=responseBody<{id:string}>(await finalize(id))
-    await f.api('post',`/exams/${id}/report/send`).send({completionId:first.id}).expect(201)
     const [second]=await f.database.query<Array<{user_id:string}>>('SELECT user_id FROM physicians WHERE crm=$1',['87655/SE'])
     await f.api('post',`/exams/${id}/report/authorize`).send({completionId:first.id,physicianUserId:second!.user_id,reason:'Médico substituto autorizado pela gerência'}).expect(201)
     await secondDoctor('post',`/exams/${id}/report/revise`).send(await revisionDto(id,first.id)).expect(201)
@@ -596,7 +743,9 @@ describe('Doctor completion and explicit return to the origin hospital', () => {
     const saved=responseBody<{contentHash:string}>(await secondDoctor('put',`/exams/${id}/report`).send({clientId:client,content:corrected}).expect(200))
     const revised=responseBody<{id:string;version:number;physician:{crm:string};signature:{id:string}}>(await secondDoctor('post',`/exams/${id}/report/finalize`).send({clientId:client,signatureId:secondSignatureId,expectedVersion:(await f.current(id)).exam.workflowVersion,contentHash:saved.contentHash}).expect(201))
     expect(revised.version).toBe(2);expect(revised.signature.id).toBe(secondSignatureId);expect(revised.physician.crm).toBe('87655/SE')
-    await f.api('post',`/exams/${id}/report/send`).send({completionId:revised.id}).expect(201)
+    expect((await myReports(doctor)).items.find(item => item.examId === id)?.id).toBe(first.id)
+    expect((await myReports(secondDoctor)).items.find(item => item.examId === id)?.id).toBe(revised.id)
+    expect((await intakeFor(id))?.report).toMatchObject({ workflowState: 'RESIGNED', physicianName: 'Segundo médico sintético', resultId: revised.id })
     await hospital('post',`/report-versions/${revised.id}/review`).send({reason:'Solicitação de nova conferência sem alteração'}).expect(201)
     const [before]=await f.database.query<Array<{snapshot:unknown;content_hash:string}>>('SELECT snapshot,content_hash FROM exam_report_completions WHERE id=$1',[revised.id])
     await secondDoctor('post',`/exams/${id}/report/revalidate`).send(await revisionDto(id,revised.id,'Revisto pelo médico e mantido integralmente sem alteração')).expect(201)

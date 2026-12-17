@@ -71,6 +71,7 @@ export class ExamWorkflowService {
     action: WorkflowAction,
     dto: VersionedWorkflowDto,
     context: CompanyAccessContext,
+    clientId?: string,
   ) {
     const rule = transitionRules[action]
     this.store.permission(context, rule.permission)
@@ -87,7 +88,7 @@ export class ExamWorkflowService {
         await this.checklist.assertComplete(exam, manager)
       if (action === 'START') {
         if(await this.sessions.current(id,manager)) throw new ConflictException('O laudário está aberto. Aguarde o encerramento da sessão.')
-        if(context.role==='DOCTOR') await requireReportingDoctor(exam.unitId,context,manager)
+        if (clientId || context.role === 'DOCTOR') await requireReportingDoctor(exam.unitId, context, manager)
         if(completed) await assertRevisionAuthorized(completed,context,manager)
         if(exam.workflowState==='TYPED' && exam.reportingUserId && exam.reportingUserId!==context.userId) reportReason(dto.takeoverReason??'')
         else assertReportOwner(exam, context)
@@ -97,6 +98,8 @@ export class ExamWorkflowService {
             'UPDATE exams SET reporting_user_id=$2,reporting_started_at=COALESCE(reporting_started_at,now()) WHERE id=$1',
             [id, context.userId],
           )
+        // Opening the editor must claim the exam and its exclusive session together.
+        if (clientId) await this.sessions.acquire(exam, context, clientId, manager)
       }
       if (action === 'RELEASE')
         await manager.query(
