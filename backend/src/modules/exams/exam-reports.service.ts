@@ -11,6 +11,7 @@ import { R2ExamReportStorage } from './r2-exam-report-storage.service'
 import { assertUploadedFileSignature } from './uploaded-file-security'
 import { WorkflowStoreService } from '../exam-workflow/workflow-store.service'
 import { assertReportEditing } from './report-assignment.policy'
+import { reportOriginName } from './report-origin.policy'
 import { DataSource, type EntityManager } from 'typeorm'
 import { ReportSessionStore } from '../exam-workflow/report-session-store.service'
 import { ReportDraftStore } from './report-draft-store.service'
@@ -55,9 +56,12 @@ export class ExamReportsService {
     const presentation = (
       await this.presentation.current(context.companyId, exam.unitId, context.userId)
     ).effective
-    const report = await this.drafts.get(examId,context)
+    const [report, originUnitName] = await Promise.all([
+      this.drafts.get(examId, context),
+      reportOriginName(exam, this.db.manager),
+    ])
     return {
-      exam: this.summary(exam),
+      exam: { ...this.summary(exam), originUnitName },
       content: await this.hydrate(examId, report.content),
       updatedAt: report.has_content ? report.updated_at : null,
       presentation,

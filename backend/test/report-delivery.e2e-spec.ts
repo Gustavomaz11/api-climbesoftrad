@@ -294,6 +294,8 @@ describe('Doctor completion and automatic return to the origin hospital', () => 
     const preview = await doctor('get', `/exams/${id}/report/signature-preview`).set('X-Portal-Kind', 'sourad').expect(200)
     expect(preview.body).toMatchObject({ originUnitName: expect.any(String) as string,
       documents: { attachmentCount: 1, hasPrescription: true, unsignedPrescription: false } })
+    const draft = await doctor('get', `/exams/${id}/report`).expect(200)
+    expect(draft.body).toMatchObject({ exam: { originUnitName: responseBody<{ originUnitName: string }>(preview).originUnitName } })
     const completed = responseBody<{ id: string }>(await finalize(id, responseBody<{ deliveryHash: string }>(preview).deliveryHash))
     const result = `/hospital/results/${completed.id}`
     const file = `${result}/attachments/${attachmentId}/access`
@@ -640,6 +642,8 @@ describe('Doctor completion and automatic return to the origin hospital', () => 
     const { id } = await f.exam()
     await doctor('post', `/exams/${id}/workflow/start`).send({ expectedVersion: 1, reason: 'Início pelo médico responsável' }).expect(201)
     await doctor('get', `/exams/${id}/report/signature-preview`).expect(200, { originUnitName: null, documents: null, deliveryHash: null })
+    const draft = await doctor('get', `/exams/${id}/report`).expect(200)
+    expect(draft.body).toMatchObject({ exam: { originUnitName: null } })
     const completed = await finalize(id, null)
     expect(completed.status).toBe(201)
     expect(completed.body).toMatchObject({ sentAt: null, originUnitName: null })
