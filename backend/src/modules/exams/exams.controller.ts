@@ -45,6 +45,7 @@ import { ExamCommentsService } from './exam-comments.service'
 import { ExamPrescriptionsService } from './exam-prescriptions.service'
 import { ExamsService } from './exams.service'
 import { PriorExamRequestsService, RequestPriorExamsDto } from './prior-exam-requests.service'
+import { PriorStudiesService } from './prior-studies.service'
 
 class LinkComparativeDto {
   @IsUUID() comparativeExamId: string
@@ -64,7 +65,15 @@ export class ExamsController {
     private readonly comments: ExamCommentsService,
     private readonly prescriptions: ExamPrescriptionsService,
     private readonly priorExamRequests: PriorExamRequestsService,
+    private readonly priorStudies: PriorStudiesService,
   ) {}
+
+  @Get(':id/prior-studies')
+  @RequirePermissions('exams.view', 'patients.view', 'attachments.view')
+  @ApiOperation({ summary: 'Lista estudos anteriores com nome completo e nascimento iguais' })
+  priorStudiesForExam(@Param('id', ParseUUIDPipe) id: string, @Req() request: CompanyAuthenticatedRequest) {
+    return this.priorStudies.list(id, request.auth)
+  }
 
   @Post(':id/prior-exam-requests')
   @RequirePermissions('exams.view', 'comparatives.manage')

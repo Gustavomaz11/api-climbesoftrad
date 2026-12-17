@@ -15,6 +15,7 @@ import type { CreateExamDto } from './dto/create-exam.dto'
 import type { ListExamsQueryDto } from './dto/list-exams-query.dto'
 import { examImageSummaries } from './exam-image-summary'
 import { PriorExamRequestsService } from './prior-exam-requests.service'
+import { PriorStudiesService } from './prior-studies.service'
 import { comparativeReferenceSql } from '../patients/comparative-reference'
 
 const startOfNextUtcDay = (date: string) => {
@@ -40,6 +41,7 @@ export class ExamsService {
     private readonly patients: PatientExamResolverService,
     private readonly catalog: ExamDescriptionResolverService,
     private readonly priorExamRequests: PriorExamRequestsService,
+    private readonly priorStudies: PriorStudiesService,
   ) {}
 
   async list(query: ListExamsQueryDto, context: CompanyAccessContext) {
@@ -61,7 +63,7 @@ export class ExamsService {
     if (query.assignment === 'MINE') {
       builder.andWhere('exam.reporting_user_id=:reportingUserId', { reportingUserId: context.userId })
       builder.andWhere("exam.archived_at IS NULL AND exam.workflow_state<>'CANCELLED'")
-      builder.andWhere("(exam.workflow_state IN ('IN_PROGRESS','TYPED','REVIEW','PENDING','RECALLED') OR NOT EXISTS (SELECT 1 FROM exam_report_completions c WHERE c.id=(SELECT id FROM exam_report_completions latest WHERE latest.exam_id=exam.id ORDER BY latest.version DESC LIMIT 1) AND c.sent_at IS NOT NULL))")
+      builder.andWhere("(exam.workflow_state IN ('IN_PROGRESS','TYPED','REVIEW','PENDING','RECALLED') OR NOT EXISTS (SELECT 1 FROM exam_report_completions c WHERE c.id=(SELECT id FROM exam_report_completions latest WHERE latest.exam_id=exam.id ORDER BY latest.version DESC LIMIT 1) AND (c.sent_at IS NOT NULL OR c.origin_unit_id IS NULL)))")
     }
     if (query.workflowState) builder.andWhere('exam.workflow_state=:workflowState', { workflowState: query.workflowState })
     if (query.queue === 'ARCHIVED') builder.andWhere('exam.archived_at IS NOT NULL')
@@ -251,7 +253,7 @@ export class ExamsService {
 
     const activeSince = new Date(Date.now() - reportPresenceTtlMs)
     const examIds = exams.map((exam) => exam.id)
-    const [presences, commentCounts, images, canRequestPriorExams, fileCounts] = await Promise.all([
+    const [presences, commentCounts, images, canRequestPriorExams, studyCounts, fileCounts] = await Promise.all([
       this.reportPresences.find({
         where: { examId: In(examIds), lastSeenAt: MoreThanOrEqual(activeSince) },
         relations: { user: true },
@@ -266,6 +268,7 @@ export class ExamsService {
         .getRawMany<{ examId: string; commentCount: string }>(),
       examImageSummaries(this.database,examIds),
       this.priorExamRequests.eligibleExams(exams, context),
+      this.priorStudies.counts(examIds, context),
       context.permissions.includes('attachments.view')
         ? this.database.query<Array<{ examId: string; documentCount: number; priorExamCount: number }>>(`
           SELECT a.exam_id AS "examId",
@@ -308,7 +311,7 @@ export class ExamsService {
       recallPurpose:recallByExam.get(exam.id)??null,
       commentCount: commentCountByExam.get(exam.id) ?? 0,
       documentCount: filesByExam.get(exam.id)?.documentCount ?? 0,
-      priorExamCount: filesByExam.get(exam.id)?.priorExamCount ?? 0,
+      priorExamCount: (studyCounts.get(exam.id) ?? 0) + (filesByExam.get(exam.id)?.priorExamCount ?? 0),
       imageStatus:images.get(exam.id)?.imageStatus??'NO_IMAGES',
       imageSeriesCount:images.get(exam.id)?.imageSeriesCount??0,
       imageInstanceCount:images.get(exam.id)?.imageInstanceCount??0,

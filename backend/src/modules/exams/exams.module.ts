@@ -23,6 +23,7 @@ import { ExamPrescriptionsService } from './exam-prescriptions.service'
 import { ExamAccessService } from './exam-access.service'
 import { ExamsService } from './exams.service'
 import { PriorExamRequestsService } from './prior-exam-requests.service'
+import { PriorStudiesService } from './prior-studies.service'
 import { R2ExamReportStorage } from './r2-exam-report-storage.service'
 import { R2ObjectStorage } from './r2-object-storage.service'
 import { ReportCompletionController, HospitalResultsController } from './report-completion.controller'
@@ -60,6 +61,7 @@ import { ReportLifecycleController } from './report-lifecycle.controller'
     ReportDraftStore,ReportVersionAccess,ReportReviewService,ReportHistoryService,
     ExamsService,
     PriorExamRequestsService,
+    PriorStudiesService,
     ExamAccessService,
     ExamReportsService,
     ExamReportPresenceService,

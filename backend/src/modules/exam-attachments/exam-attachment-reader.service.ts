@@ -30,6 +30,7 @@ export class ExamAttachmentReaderService {
       version: record.version,
       replacesId: record.replacesId,
       current: !record.supersededAt,
+      available: record.object.status === 'STORED' && record.validationStatus === 'APPROVED',
       validationStatus: record.validationStatus,
       reason: record.reason,
       createdAt: record.createdAt,
