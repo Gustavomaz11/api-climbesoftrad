@@ -18,7 +18,9 @@ export class HospitalReviewAttachments2120000000000 implements MigrationInterfac
   }
 
   async down(runner: QueryRunner) {
-    const [row] = await runner.query('SELECT EXISTS(SELECT 1 FROM stored_objects WHERE hospital_intake_id IS NOT NULL) AS used')
+    const [row] = await runner.query(
+      'SELECT EXISTS(SELECT 1 FROM stored_objects WHERE hospital_intake_id IS NOT NULL) AS used',
+    ) as [{ used: boolean }]
     if (row.used) throw new Error('Existem anexos hospitalares vinculados a esta migração.')
     await runner.query(`
       ALTER TABLE exam_attachments DROP CONSTRAINT exam_attachments_category_check;

@@ -1,4 +1,4 @@
-import { MigrationInterface, QueryRunner } from 'typeorm'
+import type { MigrationInterface, QueryRunner } from 'typeorm'
 
 export class RouterReviewDevices2110000000000 implements MigrationInterface {
   async up(runner: QueryRunner) {

@@ -196,8 +196,11 @@ integration('Real S3 SDK, Orthanc and DICOMweb (synthetic data)', () => {
       env,
       windowsHide: true,
     })
+    const agentPackage = JSON.parse(await readFile(resolve('../agent/package.json'), 'utf8')) as {
+      version: string
+    }
     expect(JSON.parse(diagnostic.stdout) as unknown).toMatchObject({
-      version: '0.1.0',
+      version: agentPackage.version,
       connected: true,
       pending: 0,
       failed: 0,
