@@ -10,7 +10,7 @@ import { ExamAccessService } from './exam-access.service'
 import { R2ExamReportStorage } from './r2-exam-report-storage.service'
 import { assertUploadedFileSignature } from './uploaded-file-security'
 import { WorkflowStoreService } from '../exam-workflow/workflow-store.service'
-import { assertReportEditing } from './report-assignment.policy'
+import { assertReportEditing, assertReportOwner } from './report-assignment.policy'
 import { reportOriginName } from './report-origin.policy'
 import { DataSource, type EntityManager } from 'typeorm'
 import { ReportSessionStore } from '../exam-workflow/report-session-store.service'
@@ -49,6 +49,7 @@ export class ExamReportsService {
   async get(examId: string, context: CompanyAccessContext) {
     const exam = await this.access.require(examId, context)
     assertNotPriorExam(exam)
+    if (exam.reportAssignedByUserId && context.role === 'DOCTOR') assertReportOwner(exam, context)
     const session=await this.sessions.current(examId)
     if(session && session.user_id!==context.userId) throw new ConflictException('O laudário está aberto por outro médico. Aguarde ou solicite encerramento à administração.')
     if(context.role==='DOCTOR' && exam.workflowState==='TYPED' && exam.reportingUserId && exam.reportingUserId!==context.userId)

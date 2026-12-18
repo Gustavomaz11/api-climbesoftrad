@@ -17,6 +17,7 @@ import { examImageSummaries } from './exam-image-summary'
 import { PriorExamRequestsService } from './prior-exam-requests.service'
 import { PriorStudiesService } from './prior-studies.service'
 import { comparativeReferenceSql } from '../patients/comparative-reference'
+import { openQueue, scopedExams, type ManagedQueue } from './exam-queue'
 
 const startOfNextUtcDay = (date: string) => {
   const nextDay = new Date(`${date}T00:00:00.000Z`)
@@ -44,33 +45,42 @@ export class ExamsService {
     private readonly priorStudies: PriorStudiesService,
   ) {}
 
-  async list(query: ListExamsQueryDto, context: CompanyAccessContext) {
+  async mineCount(context: CompanyAccessContext) {
+    if (context.role !== 'DOCTOR') throw new ForbiddenException('Fila exclusiva para médicos.')
+    const total = await openQueue(this.exams, context, { scope: 'ASSIGNED', physicianUserId: context.userId }).getCount()
+    return { total }
+  }
+
+  async queueCounts(context: CompanyAccessContext) {
+    return openQueue(this.exams, context)
+      .leftJoin('auth_users', 'owner', 'owner.id = exam.reporting_user_id')
+      .select('exam.reporting_user_id', 'userId')
+      .addSelect('owner.full_name', 'name')
+      .addSelect('COUNT(*)::int', 'total')
+      .groupBy('exam.reporting_user_id').addGroupBy('owner.full_name')
+      .getRawMany<{ userId: string | null; name: string | null; total: number }>()
+  }
+
+  async list(query: ListExamsQueryDto, context: CompanyAccessContext, management?: ManagedQueue) {
     if (query.assignment === 'MINE' && context.role !== 'DOCTOR')
       throw new ForbiddenException('A fila pessoal está disponível somente para médicos.')
-    const builder = this.exams
-      .createQueryBuilder('exam')
+    const queue = query.assignment === 'MINE'
+      ? { scope: 'ASSIGNED' as const, physicianUserId: context.userId } : management
+    const builder = (queue ? openQueue(this.exams, context, queue) : scopedExams(this.exams, context))
       .leftJoinAndSelect('exam.unit', 'unit')
-      .where('exam.company_id = :companyId', { companyId: context.companyId })
-    if (!context.allUnits)
-      builder.andWhere(context.unitIds.length ? 'exam.unit_id IN (:...unitIds)' : '1 = 0', {
-        unitIds: context.unitIds,
-      })
 
     if (query.assignment === 'UNASSIGNED') {
       const references = query.queue === 'HISTORY' || query.queue === 'ALL' ? ' OR ' + comparativeReferenceSql('exam') : ''
-      builder.andWhere(`(exam.reporting_user_id IS NULL OR exam.workflow_state='TYPED'${references})`)
-    }
-    if (query.assignment === 'MINE') {
-      builder.andWhere('exam.reporting_user_id=:reportingUserId', { reportingUserId: context.userId })
-      builder.andWhere("exam.archived_at IS NULL AND exam.workflow_state<>'CANCELLED'")
-      builder.andWhere("(exam.workflow_state IN ('IN_PROGRESS','TYPED','REVIEW','PENDING','RECALLED') OR NOT EXISTS (SELECT 1 FROM exam_report_completions c WHERE c.id=(SELECT id FROM exam_report_completions latest WHERE latest.exam_id=exam.id ORDER BY latest.version DESC LIMIT 1) AND (c.sent_at IS NOT NULL OR c.origin_unit_id IS NULL)))")
+      builder.andWhere(`(exam.reporting_user_id IS NULL${references})`)
     }
     if (query.workflowState) builder.andWhere('exam.workflow_state=:workflowState', { workflowState: query.workflowState })
     if (query.queue === 'ARCHIVED') builder.andWhere('exam.archived_at IS NOT NULL')
     else if (query.queue === 'HISTORY') builder.andWhere(`(exam.archived_at IS NOT NULL OR exam.workflow_state='CANCELLED' OR ${comparativeReferenceSql('exam')})`)
     else if (query.queue !== 'ALL') {
-      builder.andWhere('NOT ' + comparativeReferenceSql('exam'))
-      builder.andWhere("exam.archived_at IS NULL AND exam.workflow_state<>'CANCELLED'")
+      if (!queue) {
+        builder.andWhere('NOT ' + comparativeReferenceSql('exam'))
+        builder.andWhere("exam.archived_at IS NULL AND exam.workflow_state<>'CANCELLED'")
+      }
       if (query.queue === 'PREPARATION') builder.andWhere("exam.workflow_state IN ('TO_PREPARE','PENDING','RECALLED')")
     }
 
@@ -94,6 +104,7 @@ export class ExamsService {
 
     const [items, total] = await builder
       .orderBy('exam.performedAt', 'DESC')
+      .addOrderBy('exam.id', 'ASC')
       .skip((query.page - 1) * query.pageSize)
       .take(query.pageSize)
       .getManyAndCount()

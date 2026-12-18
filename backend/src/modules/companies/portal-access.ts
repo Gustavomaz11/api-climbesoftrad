@@ -21,6 +21,6 @@ export const defaultRolePortals = (code: string, permissions: readonly string[])
   return portalKinds.filter(portal => {
     if (portal === 'sourad') return permissions.some(p => ['exams.view', 'reports.view', 'patients.view'].includes(p))
     if (portal === 'hospital') return permissions.some(p => p.startsWith('hospital.') && p.endsWith('.view'))
-    return permissions.some(p => ['users.create', 'memberships.manage', 'physicians.create', 'units.create', 'roles.create', 'roles.manage', 'companies.manage', 'company.settings.manage', 'exam.catalog.manage'].includes(p))
+    return permissions.some(p => ['exams.assign', 'users.create', 'memberships.manage', 'physicians.create', 'units.create', 'roles.create', 'roles.manage', 'companies.manage', 'company.settings.manage', 'exam.catalog.manage'].includes(p))
   })
 }

@@ -115,7 +115,8 @@ export class WorkflowStoreService {
         resourceId: exam.id,
         unitId: exam.unitId,
         reason: this.reason(reason),
-        metadata: { from: exam.workflowState, to: state, version },
+        metadata: { from: exam.workflowState, to: state, version,
+          ...(typeof metadata.physicianUserId === 'string' ? { physicianUserId: metadata.physicianUserId } : {}) },
       },
       manager,
     )

@@ -49,7 +49,7 @@ export class PriorStudiesService {
   ) {}
 
   async counts(ids: string[], context: CompanyAccessContext) {
-    if (!ids.length || context.portalKind === 'configuracoes' ||
+    if (!ids.length || (context.portalKind === 'configuracoes' && !context.permissions.includes('exams.assign')) ||
       !context.permissions.includes('patients.view') || !context.permissions.includes('attachments.view'))
       return new Map<string, number>()
 

@@ -47,7 +47,10 @@ export class ReportSessionStore implements OnModuleInit, OnModuleDestroy {
     await manager.query('DELETE FROM exam_report_presences WHERE exam_id=$1', [exam.id])
     const [draft] = await manager.query<Array<{has_content:boolean}>>('SELECT has_content FROM exam_report_drafts WHERE exam_id=$1', [exam.id])
     if (exam.workflowState === 'IN_PROGRESS') {
-      if (!draft?.has_content) await manager.query('UPDATE exams SET reporting_user_id=NULL,reporting_started_at=NULL WHERE id=$1', [exam.id])
+      // Leaving an empty draft releases a self-claimed exam, but keeps a Gestão assignment.
+      if (!draft?.has_content) await manager.query(`UPDATE exams SET reporting_started_at=NULL,
+        reporting_user_id=CASE WHEN report_assigned_by_user_id IS NULL THEN NULL ELSE reporting_user_id END
+        WHERE id=$1`, [exam.id])
       await this.workflow.change(exam, draft?.has_content ? 'TYPED' : 'TO_PREPARE', 'REPORT_PRESENCE_ENDED',
         session.release_requested_at ? 'Conteúdo salvo antes do encerramento solicitado pela administração' : 'Edição encerrada pelo médico', context, manager)
     }
@@ -80,7 +83,7 @@ export class ReportSessionStore implements OnModuleInit, OnModuleDestroy {
         if (exam.workflow_state === 'IN_PROGRESS') {
           const next = draft?.has_content ? 'TYPED' : 'TO_PREPARE'
           await manager.query(`UPDATE exams SET workflow_state=$2::varchar,workflow_version=workflow_version+1,
-            reporting_user_id=CASE WHEN $2::varchar='TO_PREPARE' THEN NULL ELSE reporting_user_id END,
+            reporting_user_id=CASE WHEN $2::varchar='TO_PREPARE' AND report_assigned_by_user_id IS NULL THEN NULL ELSE reporting_user_id END,
             reporting_started_at=CASE WHEN $2::varchar='TO_PREPARE' THEN NULL ELSE reporting_started_at END WHERE id=$1`, [id,next])
           await manager.query(`INSERT INTO exam_workflow_history(company_id,exam_id,from_state,to_state,version,action,reason,actor_user_id,origin)
             VALUES($1,$2,$3,$4,$5,'REPORT_SESSION_EXPIRED','Sessão expirada; último conteúdo salvo preservado',$6,'SYSTEM')`, [exam.company_id,id,exam.workflow_state,next,exam.workflow_version+1,session.user_id])

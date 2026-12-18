@@ -66,7 +66,7 @@ export class ReportReviewService {
         VALUES($1,$2,$3,true,$4,$5,$6) ON CONFLICT(exam_id) DO UPDATE SET content=EXCLUDED.content,content_hash=EXCLUDED.content_hash,
         has_content=true,updated_at=now(),updated_by_user_id=EXCLUDED.updated_by_user_id,base_completion_id=$5,revision_reason=$6`,
         [id,JSON.stringify(base.snapshot.content),reportContentHash(base.snapshot.content),context.userId,base.id,reason])
-      await manager.query('UPDATE exams SET reporting_user_id=$2,reporting_started_at=now() WHERE id=$1',[id,context.userId])
+      await manager.query('UPDATE exams SET reporting_user_id=$2,reporting_started_at=now(),report_assigned_by_user_id=NULL WHERE id=$1',[id,context.userId])
       await manager.query("UPDATE exam_report_reviews SET status='IN_PROGRESS' WHERE exam_id=$1 AND resolved_at IS NULL",[id])
       return this.workflow.change(exam,'IN_PROGRESS','REPORT_REVISION_STARTED',reason,context,manager,{previousVersionId:base.id,previousPhysicianUserId:base.physician_user_id})
     })

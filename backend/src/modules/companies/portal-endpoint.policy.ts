@@ -5,7 +5,16 @@ import { portalDeniedMessage, portalKinds, type PortalKind } from './portal-acce
 const clinical = ['ExamsController', 'PatientsController', 'PatientImportController', 'PatientReviewsController', 'ExamAttachmentsController', 'DicomViewerController', 'ResearchAiController', 'ResearchViewerController']
 const management = ['CompanyMembershipsController', 'CompanySettingsController', 'CompaniesController', 'AccessControlController', 'HospitalUnitsController', 'PhysiciansController', 'PhysicianQualificationsController', 'ExamPricingController', 'RouterInstallerController', 'RouterSetupController']
 
+const queueReadEndpoints = new Set([
+  'ExamsController.priorStudiesForExam',
+  'ExamAttachmentsController.list',
+  'ExamAttachmentsController.open',
+  'DicomViewerController.download',
+])
+
 const endpointPortals = (controller: string, method: string): readonly PortalKind[] => {
+  if (controller === 'ExamQueueController') return method === 'mineCount' ? ['sourad'] : ['configuracoes']
+  if (queueReadEndpoints.has(`${controller}.${method}`)) return ['sourad', 'configuracoes']
   if (controller === 'PhysicianSignatureController' || controller === 'UploadController') return portalKinds
   if (controller === 'CompanyMembershipsController' && ['own', 'preferences'].includes(method)) return portalKinds
   if (controller === 'CompanySettingsController' && method === 'get') return portalKinds
@@ -47,7 +56,10 @@ export const assertEndpointPortal = (controller: string, method: string, context
     (controller === 'ReportCompletionController' && method === 'get') ||
     (controller === 'ReportLifecycleController' && ['historyForVersion', 'version', 'activity'].includes(method))
   const canReview = context.isPlatformAdmin || context.permissions.some(p => ['reports.review.request', 'reports.review.authorize'].includes(p))
-  if (!candidates.some(p => endpointPortals(controller, method).includes(p) && (p !== 'configuracoes' || !needsReview || canReview))) {
+  const queueRead = queueReadEndpoints.has(`${controller}.${method}`)
+  const canReadQueue = context.isPlatformAdmin || context.permissions.includes('exams.assign')
+  if (!candidates.some(p => endpointPortals(controller, method).includes(p) &&
+    (p !== 'configuracoes' || ((!needsReview || canReview) && (!queueRead || canReadQueue))))) {
     throw new ForbiddenException(portalDeniedMessage)
   }
 }

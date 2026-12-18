@@ -101,6 +101,7 @@ export const permissionCatalog = [
   },
   { code: 'users.create', group: 'Usuários', name: 'Criar usuários e vínculos na empresa' },
   { code: 'exams.view', group: 'Exames', name: 'Visualizar exames' },
+  { code: 'exams.assign', group: 'Exames', name: 'Atribuir exames e consultar as filas dos médicos na Gestão' },
   { code: 'exams.create', group: 'Exames', name: 'Adicionar exames' },
   { code: 'exams.viewer.open', group: 'Exames', name: 'Abrir no visualizador padrão' },
   { code: 'attachments.view', group: 'Anexos', name: 'Visualizar e baixar anexos' },

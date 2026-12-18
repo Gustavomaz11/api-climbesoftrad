@@ -16,6 +16,8 @@ import { PhysicianEntity } from '../../database/entities/physician.entity'
 import { HospitalUnitEntity } from '../../database/entities/hospital-unit.entity'
 import { AuthModule } from '../auth/auth.module'
 import { ExamsController } from './exams.controller'
+import { ExamQueueController } from './exam-queue.controller'
+import { ExamAssignmentService } from './exam-assignment.service'
 import { ExamReportsService } from './exam-reports.service'
 import { ExamReportPresenceService } from './exam-report-presence.service'
 import { ExamCommentsService } from './exam-comments.service'
@@ -56,10 +58,11 @@ import { ReportLifecycleController } from './report-lifecycle.controller'
     ]),
     AuthModule,
   ],
-  controllers: [ExamsController, ReportCompletionController, HospitalResultsController, ReportLifecycleController],
+  controllers: [ExamsController, ExamQueueController, ReportCompletionController, HospitalResultsController, ReportLifecycleController],
   providers: [
     ReportDraftStore,ReportVersionAccess,ReportReviewService,ReportHistoryService,
     ExamsService,
+    ExamAssignmentService,
     PriorExamRequestsService,
     PriorStudiesService,
     ExamAccessService,

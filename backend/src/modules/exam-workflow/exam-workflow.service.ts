@@ -90,7 +90,7 @@ export class ExamWorkflowService {
         if(await this.sessions.current(id,manager)) throw new ConflictException('O laudário está aberto. Aguarde o encerramento da sessão.')
         if (clientId || context.role === 'DOCTOR') await requireReportingDoctor(exam.unitId, context, manager)
         if(completed) await assertRevisionAuthorized(completed,context,manager)
-        if(exam.workflowState==='TYPED' && exam.reportingUserId && exam.reportingUserId!==context.userId) reportReason(dto.takeoverReason??'')
+        if(exam.workflowState==='TYPED' && !exam.reportAssignedByUserId && exam.reportingUserId && exam.reportingUserId!==context.userId) reportReason(dto.takeoverReason??'')
         else assertReportOwner(exam, context)
         await assertHospitalOriginReceived(id, manager)
         if (context.role === 'DOCTOR')
@@ -109,7 +109,7 @@ export class ExamWorkflowService {
       if (action === 'CANCEL' || action === 'REOPEN') {
         if(await this.sessions.current(id,manager)) throw new ConflictException('Encerre a sessão de laudo antes de alterar o fluxo.')
         await manager.query('DELETE FROM exam_report_presences WHERE exam_id=$1', [id])
-        await manager.query('UPDATE exams SET reporting_user_id=NULL,reporting_started_at=NULL WHERE id=$1', [id])
+        await manager.query('UPDATE exams SET reporting_user_id=NULL,reporting_started_at=NULL,report_assigned_by_user_id=NULL WHERE id=$1', [id])
       }
       return this.store.change(
         exam,

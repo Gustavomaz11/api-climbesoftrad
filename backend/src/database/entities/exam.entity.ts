@@ -50,6 +50,8 @@ export class ExamEntity {
   workflowVersion: number
   @Column({ name: 'reporting_user_id', type: 'uuid', nullable: true })
   reportingUserId: string | null
+  @Column({ name: 'report_assigned_by_user_id', type: 'uuid', nullable: true })
+  reportAssignedByUserId: string | null
   @Column({ name: 'reporting_started_at', type: 'timestamptz', nullable: true })
   reportingStartedAt: Date | null
   @Column({ name: 'evidence_version', type: 'integer', default: 1 })

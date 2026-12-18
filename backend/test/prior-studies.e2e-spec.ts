@@ -69,6 +69,20 @@ describe('Automatic previous DICOM studies after hospital submission', () => {
       .expect('Content-Disposition', 'attachment; filename="PACIENTE_TESTE.zip"')
   })
 
+  it('shows the same prior studies and permits DICOM downloads from the management queue', async () => {
+    const management = responseBody<{ items: Array<{ id: string; priorExamCount: number }> }>(
+      await f.api('get', '/exam-queue').set('X-Portal-Kind', 'configuracoes').expect(200))
+    expect(management.items.find(s => s.id === current)?.priorExamCount).toBe(3)
+    const previous = responseBody<{ items: PriorStudy[] }>(
+      await f.api('get', path(current)).set('X-Portal-Kind', 'configuracoes').expect(200))
+    expect(previous.items.map(item => [item.id, item.sameUnit])).toEqual([
+      [recent, true], [older, true], [other, false],
+    ])
+    const managementZip = responseBody<{ path: string }>(
+      await f.api('post', `/exams/${other}/images/download`).set('X-Portal-Kind', 'configuracoes').expect(201))
+    await request(f.server).get('/api/v1' + managementZip.path).expect(200).expect('Content-Type', /zip/)
+  }, 15000)
+
   it('requires both full name and birth date, ignoring only case and whitespace', async () => {
     const lookup = async (patientName: string, birthDate = '1990-01-01') =>
       list((await f.exam({ patientName, birthDate, performedAt: '2026-10-11T13:00:00Z' })).id)
